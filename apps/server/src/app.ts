@@ -215,6 +215,9 @@ route('GET', /^\/api\/meta$/, () => ({
   // launchId is set once the platform coin has been launched here, so the site can link to its page.
   platformToken: config.platformToken && { ...config.platformToken, launchId: (q.launchByMint.get(config.platformToken.mint) as any)?.id ?? null },
   demo: config.demo,
+  // The address written into every new coin's metadata. It cannot be changed on a coin once launched,
+  // so it is shown here to be checked before the first launch.
+  publicUrl: config.publicUrl,
   pq: {
     challenge: pub.challenge,
     ledger: pub.ledger,
