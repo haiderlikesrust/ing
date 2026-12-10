@@ -69,7 +69,7 @@ export function App() {
         <div className="wrap">
           <div>
             <div className="foot-brand">
-              <Logo size={18} />
+              <Logo size={22} />
               {BRAND.toLowerCase()}
             </div>
             <p>Mined launches on pump.fun, paired with WBTC. No presale, no dev allocation, no program of our own.</p>
