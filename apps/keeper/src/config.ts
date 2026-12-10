@@ -29,6 +29,9 @@ export const config = {
   /** Fee wallets need a little SOL for token-account rent during buys. On a SOL pair this much is never spent on buybacks. */
   feeWalletMinLamports: Number(env('FEE_WALLET_MIN_LAMPORTS', '5000000')),
   feeWalletTopUpLamports: Number(env('FEE_WALLET_TOPUP_LAMPORTS', '10000000')),
-  /** A launch whose create tx never lands is dropped after this long. */
-  pendingTimeoutHours: Number(env('PENDING_TIMEOUT_HOURS', '6')),
+  /**
+   * A launch whose create tx never lands is dropped after this long. A signed transaction can only
+   * land for a minute or two (until its blockhash expires), so a quarter of an hour is ample.
+   */
+  pendingTimeoutHours: Number(env('PENDING_TIMEOUT_HOURS', '0.25')),
 };

@@ -141,19 +141,59 @@ export async function launchTerms(): Promise<{ pairs: PairTerms[] }> {
   return { pairs: config.pairs.map((k) => all[k]) };
 }
 
-/** create_v2 on the WBTC pair with our creator fee, plus the launcher's first buy when there is one. */
-export async function quoteLaunchInstructions(base: { mint: PublicKey; name: string; symbol: string; uri: string; creator: PublicKey; user: PublicKey; mayhemMode: boolean }, quoteAmount: BN) {
+/**
+ * Fees pump.fun takes on a first buy beyond what its SDK counts, in basis points. On both pairs the
+ * chain takes 1.95% for pump.fun where the SDK expects 0.95% (measured on mainnet, 10 Dec 2026), so
+ * a buy sized by the SDK alone costs about 1% more than the amount asked for. prepareLaunch checks
+ * each first buy by simulation and raises this if pump.fun's fees have grown since.
+ */
+let unmodelledFeeBps = 100;
+
+/**
+ * create_v2 on the WBTC pair with our creator fee, plus the launcher's first buy when there is one.
+ * `budget` is the most the first buy may take from the launcher's wallet, fees included: the buy is
+ * sized to cost just under it, and the instruction's own limit is set to exactly it.
+ */
+export async function quoteLaunchInstructions(base: { mint: PublicKey; name: string; symbol: string; uri: string; creator: PublicKey; user: PublicKey; mayhemMode: boolean }, budget: BN, extraFeeBps = unmodelledFeeBps) {
   const { global, feeConfig, quoteControl, quote } = await pumpState();
   const creatorFeeBps = new BN(config.creatorFeeBps);
   // a quote-control quote can't be a mayhem coin (6071)
   const common = { ...base, quoteMint: quote.mint, quoteTokenProgram: quote.quoteTokenProgram, creatorFeeBps };
-  if (quoteAmount.isZero()) return [await PUMP_SDK.createV2Instruction(common)];
-  return PUMP_SDK.createV2AndBuyV2Instructions({
-    ...common,
-    global,
-    quoteAmount,
-    amount: getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: quote.mint, quoteControl, creatorFeeBps } as any),
-  } as any);
+  if (budget.isZero()) return [await PUMP_SDK.createV2Instruction(common)];
+  // what the SDK may plan with, so that the fees it does not count still fit in the budget
+  const spend = sdkSpend(budget, extraFeeBps);
+  const amount = spend.gtn(0) ? getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: spend, quoteMint: quote.mint, quoteControl, creatorFeeBps } as any) : new BN(0);
+  if (amount.isZero()) throw new Error('That first buy is too small to buy anything.');
+  const instructions = await PUMP_SDK.createV2AndBuyV2Instructions({ ...common, global, quoteAmount: spend, amount } as any);
+  // The SDK sets the buy's limit to its own estimate plus 1%. Replace it with the budget itself, so
+  // the wallet can never be asked for more than the launcher typed. buy_v2 data: 8-byte tag, the
+  // coin amount, then the limit.
+  const buy = instructions[instructions.length - 1];
+  if (buy.data.length < 24 || buy.data.readBigUInt64LE(8) !== BigInt(amount.toString())) throw new Error('pump.fun changed its buy instruction; a first buy is not available right now.');
+  buy.data.writeBigUInt64LE(BigInt(budget.toString()), 16);
+  return instructions;
+}
+
+/** The amount to hand the SDK so that a buy costs no more than `budget` once the fees it leaves out are added. */
+const sdkSpend = (budget: BN, extraFeeBps: number) => budget.muln(10_000).divn(10_000 + extraFeeBps).subn(2);
+
+/** What a simulated launch says about its first buy. */
+type BuyCheck = 'ok' | 'costs-more' | 'short' | 'short-sol' | 'unknown';
+async function checkFirstBuy(transactionB64: string): Promise<BuyCheck> {
+  try {
+    const raw = Buffer.from(transactionB64, 'base64');
+    let tx: VersionedTransaction;
+    try { tx = VersionedTransaction.deserialize(raw); } catch { tx = new VersionedTransaction(Transaction.from(raw).compileMessage()); }
+    const { value } = await connection().simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' });
+    if (!value.err) return 'ok';
+    const logs = (value.logs ?? []).join('\n');
+    if (/TooMuchSolRequired|Error Number: 6002/.test(logs)) return 'costs-more';
+    if (/insufficient funds/i.test(logs)) return 'short';
+    if (/insufficient lamports/i.test(logs)) return 'short-sol';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 let wantedCache: { at: number; value: string[] } | null = null;
@@ -226,23 +266,53 @@ export async function prepareLaunch(p: {
   const quoteAmount = new BN(p.initialBuy || '0');
 
   const base = { mint, name: p.name, symbol: p.symbol, uri, creator: feeWallet.publicKey, user, mayhemMode: false };
-  let instructions;
-  if (p.pair === 'sol') {
+  const { blockhash } = await connection().getLatestBlockhash('confirmed');
+  const symbol = terms.symbol;
+  const instructionsFor = async (extraFeeBps: number) => {
+    if (p.pair !== 'sol') return quoteLaunchInstructions(base, quoteAmount, extraFeeBps);
     // No quote mint and no fee rate: pump.fun's native pair at its own creator fee.
-    instructions = quoteAmount.isZero()
-      ? [await PUMP_SDK.createV2Instruction(base)]
-      : // The SOL-only builder: the generic buy_v2 one does not fit in a single transaction with create.
-        await PUMP_SDK.createV2AndBuyInstructions({
-          ...base,
-          global,
-          solAmount: quoteAmount,
-          amount: getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount } as any),
-        });
-  } else {
-    instructions = await quoteLaunchInstructions(base, quoteAmount);
+    if (quoteAmount.isZero()) return [await PUMP_SDK.createV2Instruction(base)];
+    // The SOL-only builder: the generic buy_v2 one does not fit in a single transaction with create.
+    // It sets the buy's limit to the amount given plus 1%, which lands just under the amount typed.
+    const spend = sdkSpend(quoteAmount, extraFeeBps);
+    const amount = spend.gtn(0) ? getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: spend } as any) : new BN(0);
+    if (amount.isZero()) throw new Error('That first buy is too small to buy anything.');
+    return PUMP_SDK.createV2AndBuyInstructions({ ...base, global, solAmount: spend, amount });
+  };
+  let instructions = await instructionsFor(unmodelledFeeBps);
+
+  let { transaction, version } = await assemble();
+  if (!quoteAmount.isZero()) {
+    // The first buy runs in the same transaction as the create, so if it fails the coin is not made.
+    // Simulate it from the launcher's wallet before they sign: a buy that pump.fun would price above
+    // the amount typed is re-sized smaller, and a wallet that cannot pay for it is told so here.
+    let extra = unmodelledFeeBps;
+    let check = await checkFirstBuy(transaction);
+    for (let i = 0; i < 3 && check === 'costs-more'; i++) {
+      extra += 100;
+      instructions = await instructionsFor(extra);
+      ({ transaction, version } = await assemble());
+      check = await checkFirstBuy(transaction);
+    }
+    if (check === 'costs-more') throw new Error(`pump.fun's fees have changed and the first buy can't be sized right now. Launch without it, then buy on pump.fun.`);
+    if (check === 'short' && p.pair !== 'sol') throw new Error(`Your wallet does not hold enough ${symbol} for this first buy. Lower it, or leave it empty.`);
+    if (check === 'short-sol') throw new Error(p.pair === 'sol' ? 'Your wallet does not hold enough SOL for this first buy plus the launch costs (about 0.02 SOL). Lower the first buy, or leave it empty.' : 'Your wallet does not hold enough SOL for the launch costs (about 0.02 SOL).');
+    if (check === 'ok') unmodelledFeeBps = extra;
   }
 
-  const { blockhash } = await connection().getLatestBlockhash('confirmed');
+  return {
+    feeWallet: feeWallet.publicKey.toBase58(),
+    feeWalletSealed: sealedJson,
+    feeWalletSealedHash: sha3Hex(sealedJson),
+    transaction,
+    version,
+    uri,
+    quoteMint: terms.mint,
+    creatorFeeBps: terms.creatorFeeBps,
+    feeSetBy: terms.feeSetBy,
+  };
+
+  async function assemble(): Promise<{ transaction: string; version: 'legacy' | 0 }> {
   const build = (withBudget: boolean) => {
     const t = new Transaction();
     if (withBudget) t.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 500_000 }));
@@ -283,20 +353,10 @@ export async function prepareLaunch(p: {
       // our own table is first in the list: when it is enough on its own, nobody else's is touched
       if (best && set.length === 1 && set[0].key.toBase58() === ownTable) break;
     }
-    if (!best) throw new Error(`A first buy does not fit in the launch transaction on a ${terms.symbol} pair right now. Launch without it, then buy on pump.fun.`);
+    if (!best) throw new Error(`A first buy does not fit in the launch transaction on a ${symbol} pair right now. Launch without it, then buy on pump.fun.`);
     transaction = Buffer.from(best).toString('base64');
     version = 0;
   }
-
-  return {
-    feeWallet: feeWallet.publicKey.toBase58(),
-    feeWalletSealed: sealedJson,
-    feeWalletSealedHash: sha3Hex(sealedJson),
-    transaction,
-    version,
-    uri,
-    quoteMint: terms.mint,
-    creatorFeeBps: terms.creatorFeeBps,
-    feeSetBy: terms.feeSetBy,
-  };
+  return { transaction, version };
+  }
 }
