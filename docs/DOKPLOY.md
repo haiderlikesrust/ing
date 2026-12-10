@@ -23,7 +23,7 @@ The lock is released by the operating system when a server exits, even if it cra
 
 1. **Application.**
    - In your Dokploy project, choose **Create Service → Application** and name it `ingot`.
-   - In **General**, set the provider to GitHub (`haiderlikesrust/ing`, branch `main`). A Git URL with a deploy key also works.
+   - In **General**, set the provider to GitHub (`haiderlikesrust/ing`, branch `main`). If the repository is not in the list, the Dokploy GitHub App has no access to it: grant it on GitHub, or use the **Git** provider with `https://github.com/haiderlikesrust/ing.git` (the repository is public).
    - Set **Build Type** to **Dockerfile**, **Dockerfile Path** to `Dockerfile` and **Docker Context Path** to `.`.
 2. **Environment.**
    - On your own machine, run `npm run dokploy:env`. It writes `secrets/dokploy.server.env` and `secrets/dokploy.keeper.env`, filled in from your keys. Both stay out of git.
@@ -52,9 +52,22 @@ The lock is released by the operating system when a server exits, even if it cra
      ```json
      { "Test": ["CMD", "node", "deploy/healthcheck.mjs"], "Interval": 5000000000, "Timeout": 3000000000, "StartPeriod": 60000000000, "Retries": 3 }
      ```
+   - **Stop Grace Period:** `30000000000` (30 s), so the old server has time to finish its requests and hand over.
    - Durations in these fields are in nanoseconds (5000000000 = 5 s).
+   - Newer Dokploy versions show these settings as form fields instead of JSON. Enter the same values: the health check command is three rows (`CMD`, `node`, `deploy/healthcheck.mjs`), Failure Action is **Rollback** (update) and **Pause** (rollback), Order is **Start First** in both.
 6. **Deploy.** Click **Deploy** and follow the build log. Then open `https://ingot.one/api/health`. It should show `"ok": true` and `"state": "active"`.
-7. **Optional:** turn on **Autodeploy** so every push to `main` deploys the same way.
+7. **Optional:** turn on **Autodeploy** so every push to `main` deploys the same way. With the **Git** provider, also add the webhook URL from the **Deployments** tab to the repository on GitHub (Settings → Webhooks, push events).
+
+## The live setup
+
+On the Dokploy host the project is `ingot` with two applications:
+
+| Application | Service name (internal host) | Volumes | Updates |
+|---|---|---|---|
+| `server` | `ingot-server-fgaop0` | `ingot-data`, `ingot-static` | start-first, rollback on failure |
+| `keeper` | `ingot-keeper-r1xpyi` | `ingot-keeper` | default (stop-first) |
+
+The keeper reaches the server at `SERVER_URL=http://ingot-server-fgaop0:3000`.
 
 ## Set up the keeper
 
