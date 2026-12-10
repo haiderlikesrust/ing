@@ -1,0 +1,105 @@
+# Ingot
+
+**Stacked by fees. Mined by work.** · [ingot.one](https://ingot.one)
+
+A mined-launch launchpad for pump.fun. Every coin:
+
+1. **Launches on pump.fun** through pump.fun's own `create_v2`, paired with **WBTC**
+   (`3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh`, a pump.fun custom quote) and a **1% creator fee**.
+   The pump.fun *creator* is a fresh Ingot fee wallet, not the person launching.
+2. **Fees buy back.** The keeper claims the WBTC creator fee and spends all of it on the coin.
+3. **Stacked in the vault.** Bought coins go into a vault whose key is sealed with ML-KEM-1024. The vault rotates
+   to a fresh address on a schedule, and every release needs two ML-DSA-87 signatures.
+4. **Mined out by hashing.** Browsers do SHA-256d proof-of-work. Every epoch, a slice of the vault (2% by
+   default) is split between miners by work done.
+
+There is **no on-chain program**. Ingot only uses pump.fun's program, the SPL token programs and off-chain
+services.
+
+## Post-quantum coverage
+
+| Layer | Primitive | Status |
+|---|---|---|
+| Mining challenges (checked in the browser before hashing) | ML-DSA-65 | post-quantum |
+| Proof of work | SHA-256d (Grover ⇒ at most quadratic speed-up) | post-quantum |
+| Public ledger (hash chain + per-entry signature) | SHA3-256 + ML-DSA-87 | post-quantum |
+| Epoch allocations | SHA3-256 Merkle tree | post-quantum |
+| Vault release approval | 2-of-2 ML-DSA-87 (oracle + guardian) | post-quantum |
+| Keeper ↔ server API | ML-DSA-87 per request, replay-protected | post-quantum |
+| Vault / fee-wallet / gas-wallet keys at rest | ML-KEM-1024 + AES-256-GCM | post-quantum |
+| ML-KEM secret at rest | scrypt + AES-256-GCM (256-bit) | post-quantum |
+| Vault exposure window | scheduled rotation to a fresh address | mitigated |
+| Browser transport | TLS 1.3 hybrid X25519MLKEM768 (host-dependent, e.g. Cloudflare) | mitigated |
+| **Solana accounts and transaction signatures** | **Ed25519** | **classical, can't change without an on-chain program** |
+
+The last row is the honest limit. On Solana an address *is* an Ed25519 public key, so a large quantum computer
+could derive the private key of any funded address. Ingot shrinks that exposure (keys sealed at rest, vault
+rotation, no key held in plaintext longer than one transaction) but can't remove it without a program.
+
+## Layout
+
+```
+packages/pq/          ML-DSA, ML-KEM sealing, SHA3 Merkle, PoW, passphrase wrap (noble, audited libs)
+apps/server/          public API: mining pool, epochs, signed ledger, launch builder, keeper API
+apps/web/             React site: launches, browser miner (Web Workers), launch flow, ledger verifier
+apps/keeper/          the only process that moves funds: confirm → buyback → release → rotate
+scripts/keygen.ts     generates every key
+tests/                node --test
+```
+
+## Run locally (demo, no mainnet)
+
+```bash
+npm install
+VAULT_PASSPHRASE='at-least-16-characters' npm run keygen   # once
+npm run build
+npm run demo        # http://localhost:8787: two simulated launches, 2-minute epochs
+```
+
+For UI work, run `npm run web` (Vite on :5173, proxies `/api` to :8787) alongside `npm run demo`.
+
+## Deploy
+
+**Server** (public host, behind Cloudflare or nginx with TLS):
+
+```bash
+cp .env.example .env    # set PUBLIC_URL, RPC_URL, TRUST_PROXY=1
+npm run build && npm start
+```
+
+The server holds only `secrets/oracle.json` (challenge + ledger signing keys) and `config/public-keys.json`.
+It can **create** fee wallets but can never **spend** from them, because it never has the ML-KEM secret.
+
+**Keeper** (a separate, locked-down machine):
+
+- Copy `secrets/guardian.json`, `secrets/vault-kem.json` and `config/public-keys.json`. Set `VAULT_PASSPHRASE`,
+  `SERVER_URL` and `RPC_URL`.
+- `npm run keeper -- --once` first. It prints the gas wallet address; fund it with a little SOL for network fees.
+- `DRY_RUN=1` (the default) simulates every transaction and writes nothing. Read the logs, then set `DRY_RUN=0`.
+
+Keep `secrets/` out of git (it's in `.gitignore`) and back up `secrets/vault-kem.json`, `secrets/vaults/` and the
+passphrase. **Lose them and the vault funds are gone.**
+
+## Launch flow
+
+1. The browser generates the mint keypair and calls `POST /api/launches/prepare`.
+2. The server makes a fee wallet, seals its key to the vault ML-KEM key, and returns an unsigned
+   `create_v2` (+ optional first buy) transaction: WBTC quote, `creatorFeeBps = 100`, creator = fee wallet.
+3. The browser signs with the mint key, and the launcher's wallet signs and sends.
+4. The keeper reads the bonding curve. Only if creator, quote and fee all match does the launch go live for mining.
+
+`GET /api/launch-terms` reads pump.fun's live global state. When this was built, WBTC was listed through
+pump.fun's quote control and the maximum configurable creator fee was exactly 100 bps (1%).
+
+## Tunables (`.env`)
+
+`EPOCH_SECONDS` (3600), `EMISSION_BPS` (200 = 2% of the free vault balance per epoch), `MAX_RELEASE_BPS` (500,
+guardian cap), `VAULT_ROTATE_HOURS` (24), `MIN_BUYBACK_QUOTE`, `BUYBACK_SLIPPAGE`. See `.env.example`.
+
+## Before mainnet
+
+- Get the keeper reviewed by someone who didn't write it, then run it in dry-run mode against real launches.
+- Use a paid RPC. Public RPC rate limits will make buybacks flaky.
+- Mining fairness: difficulty is per challenge and shares are bound to the payout address, but one person can
+  still run many machines. That's the point of proof-of-work: rewards follow hashing, not wallet count.
+- Users mine only while the launch tab is open and only after pressing **Start**. Never auto-start the miner.

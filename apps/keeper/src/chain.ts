@@ -1,0 +1,65 @@
+import {
+  ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, Transaction, type TransactionInstruction,
+} from '@solana/web3.js';
+import {
+  TOKEN_2022_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction,
+  createCloseAccountInstruction, getAssociatedTokenAddressSync, unpackAccount,
+} from '@solana/spl-token';
+import { config } from './config.ts';
+
+export const connection = new Connection(config.rpcUrl, 'confirmed');
+
+export const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+/** Build, sign, and either simulate (dry run) or send + confirm. Returns the signature or 'dry-run'. */
+export async function send(ixs: TransactionInstruction[], payer: Keypair, signers: Keypair[] = [], cu = 400_000): Promise<string> {
+  const tx = new Transaction().add(
+    ComputeBudgetProgram.setComputeUnitLimit({ units: cu }),
+    ComputeBudgetProgram.setComputeUnitPrice({ microLamports: config.priorityMicroLamports }),
+    ...ixs,
+  );
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  tx.recentBlockhash = blockhash;
+  tx.feePayer = payer.publicKey;
+  const uniq = [payer, ...signers].filter((s, i, all) => all.findIndex((x) => x.publicKey.equals(s.publicKey)) === i);
+  tx.sign(...uniq);
+
+  if (config.dryRun) {
+    const sim = await connection.simulateTransaction(tx);
+    if (sim.value.err) {
+      log('  [dry-run] simulation FAILED', JSON.stringify(sim.value.err));
+      for (const l of (sim.value.logs ?? []).slice(-8)) log('   ', l);
+      throw new Error('simulation failed');
+    }
+    log(`  [dry-run] simulation ok · ${sim.value.unitsConsumed} CU · not sent`);
+    return 'dry-run';
+  }
+  const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: false, maxRetries: 3 });
+  const res = await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, 'confirmed');
+  if (res.value.err) throw new Error(`tx ${sig} failed: ${JSON.stringify(res.value.err)}`);
+  return sig;
+}
+
+export async function tokenBalance(owner: PublicKey, mint: PublicKey, program = TOKEN_2022_PROGRAM_ID): Promise<bigint> {
+  const ata = getAssociatedTokenAddressSync(mint, owner, true, program);
+  const info = await connection.getAccountInfo(ata);
+  if (!info) return 0n;
+  return unpackAccount(ata, info, program).amount;
+}
+
+/** Move `amount` of a Token-2022 coin from `from` to `to`, creating `to`'s token account if needed (gas pays rent). */
+export function transferIxs(p: { gas: PublicKey; mint: PublicKey; from: PublicKey; to: PublicKey; amount: bigint; decimals: number }) {
+  const src = getAssociatedTokenAddressSync(p.mint, p.from, true, TOKEN_2022_PROGRAM_ID);
+  const dst = getAssociatedTokenAddressSync(p.mint, p.to, true, TOKEN_2022_PROGRAM_ID);
+  return [
+    createAssociatedTokenAccountIdempotentInstruction(p.gas, dst, p.to, p.mint, TOKEN_2022_PROGRAM_ID),
+    createTransferCheckedInstruction(src, p.mint, dst, p.from, p.amount, p.decimals, [], TOKEN_2022_PROGRAM_ID),
+  ];
+}
+
+export function closeTokenAccountIx(p: { mint: PublicKey; owner: PublicKey; rentTo: PublicKey }) {
+  const ata = getAssociatedTokenAddressSync(p.mint, p.owner, true, TOKEN_2022_PROGRAM_ID);
+  return createCloseAccountInstruction(ata, p.rentTo, p.owner, [], TOKEN_2022_PROGRAM_ID);
+}
+
+export const topUpIx = (from: PublicKey, to: PublicKey, lamports: number) => SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports });

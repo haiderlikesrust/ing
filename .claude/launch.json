@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "ingot-demo",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--env-file=demo.env", "apps/server/src/index.ts"],
+      "port": 8787
+    },
+    {
+      "name": "ingot-web",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["vite", "--config", "apps/web/vite.config.ts"],
+      "port": 5173
+    }
+  ]
+}

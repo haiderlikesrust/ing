@@ -1,0 +1,475 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { extname, join, normalize } from 'node:path';
+import { b64, bytesToHex, canonical, merkleVerify, randomBytes, sign, verify, type Signed } from '../../../packages/pq/src/index.ts';
+import { config, loadOracleKeys, loadPublicKeys } from './config.ts';
+import { openDb } from './db.ts';
+import { createLedger, verifyChain } from './ledger.ts';
+import { createMining, MiningError } from './mining.ts';
+import { allocationLeaf, createEpochs, type ReleasePayload } from './epochs.ts';
+import { createKeeperAuth } from './keeperAuth.ts';
+import { launchTerms, prepareLaunch } from './pump.ts';
+
+const keys = loadOracleKeys();
+const pub = loadPublicKeys();
+const guardianPk = b64.dec(pub.guardian.publicKey);
+const db = openDb(config.dbPath);
+const ledger = createLedger(db, keys.ledger);
+const mining = createMining(db, keys.challenge);
+const epochs = createEpochs(db, keys.ledger, ledger);
+const keeperOk = createKeeperAuth(db, guardianPk);
+
+// ------------------------------------------------------------------ helpers
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function send(res: ServerResponse, status: number, body: unknown) {
+  const text = JSON.stringify(body, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(text);
+}
+
+async function readBody(req: IncomingMessage, limit = 64 * 1024): Promise<string> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new HttpError(413, 'Body too large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function json<T = any>(text: string): T {
+  try {
+    return text ? JSON.parse(text) : ({} as T);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON');
+  }
+}
+
+function clientIp(req: IncomingMessage) {
+  if (config.trustProxy) {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string') return fwd.split(',')[0].trim();
+  }
+  return req.socket.remoteAddress ?? 'unknown';
+}
+
+const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+/** Each prepare makes a fee wallet and a database row, so cap it per IP. */
+const prepares = new Map<string, number[]>();
+function allowPrepare(ip: string, max = 5, windowMs = 3600_000) {
+  const now = Date.now();
+  const recent = (prepares.get(ip) ?? []).filter((t) => now - t < windowMs);
+  if (recent.length >= max) return false;
+  prepares.set(ip, [...recent, now]);
+  return true;
+}
+
+// ------------------------------------------------------------------ queries
+
+const q = {
+  // public list: hide launches whose create transaction was never sent
+  launches: db.prepare("SELECT * FROM launches WHERE status != 'pending' OR create_tx IS NOT NULL ORDER BY created_at DESC"),
+  allLaunches: db.prepare('SELECT * FROM launches ORDER BY created_at DESC'),
+  launch: db.prepare('SELECT * FROM launches WHERE id = ?'),
+  launchByMint: db.prepare('SELECT * FROM launches WHERE mint = ?'),
+  epochWork: db.prepare('SELECT COUNT(*) AS miners, COALESCE(SUM(units),0) AS units FROM work WHERE launch_id = ? AND epoch = ?'),
+  activeMiners: db.prepare('SELECT COUNT(DISTINCT address) AS n FROM work WHERE launch_id = ? AND last_at > ?'),
+  recentWork: db.prepare('SELECT COALESCE(SUM(units),0) AS units FROM work WHERE launch_id = ? AND epoch = ? AND last_at > ?'),
+  topMiners: db.prepare('SELECT address, units, shares FROM work WHERE launch_id = ? AND epoch = ? ORDER BY units DESC LIMIT 10'),
+  epochsFor: db.prepare('SELECT * FROM epochs WHERE launch_id = ? ORDER BY epoch DESC LIMIT 12'),
+  buybacksFor: db.prepare('SELECT * FROM buybacks WHERE launch_id = ? ORDER BY at DESC LIMIT 12'),
+  buybackTotals: db.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(CAST(quote_in AS INTEGER)),0) AS quote_in, COALESCE(SUM(CAST(tokens_out AS INTEGER)),0) AS tokens_out FROM buybacks WHERE launch_id = ?',
+  ),
+  distributed: db.prepare('SELECT COALESCE(SUM(CAST(amount AS INTEGER)),0) AS n FROM allocations WHERE launch_id = ?'),
+  minerAllocs: db.prepare(
+    'SELECT a.*, l.symbol, l.name, l.decimals FROM allocations a JOIN launches l ON l.id = a.launch_id WHERE a.address = ? ORDER BY a.epoch DESC LIMIT 200',
+  ),
+  minerWork: db.prepare(
+    'SELECT w.launch_id, w.epoch, w.units, w.shares, l.symbol, l.epoch AS current_epoch FROM work w JOIN launches l ON l.id = w.launch_id WHERE w.address = ? AND w.epoch = l.epoch',
+  ),
+  insertLaunch: db.prepare(`
+    INSERT INTO launches (id, mint, name, symbol, description, image_url, quote_mint, creator_fee_bps, decimals, status,
+                          epoch_seconds, emission_bps, epoch, epoch_started, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`),
+  releases: db.prepare("SELECT * FROM releases WHERE status IN ('proposed','approved') ORDER BY epoch ASC LIMIT 20"),
+  release: db.prepare('SELECT * FROM releases WHERE id = ?'),
+  allocsFor: db.prepare('SELECT address, amount, leaf_index, paid_tx FROM allocations WHERE launch_id = ? AND epoch = ? ORDER BY leaf_index'),
+};
+
+function launchView(l: any) {
+  const now = Date.now();
+  const ew = q.epochWork.get(l.id, l.epoch) as { miners: number; units: number };
+  const recent = (q.recentWork.get(l.id, l.epoch, now - 60_000) as { units: number }).units;
+  const bt = q.buybackTotals.get(l.id) as { n: number; quote_in: number; tokens_out: number };
+  return {
+    id: l.id,
+    mint: l.mint,
+    name: l.name,
+    symbol: l.symbol,
+    description: l.description,
+    imageUrl: l.image_url,
+    quoteMint: l.quote_mint,
+    creatorFeeBps: l.creator_fee_bps,
+    decimals: l.decimals,
+    status: l.status,
+    epoch: l.epoch,
+    epochSeconds: l.epoch_seconds,
+    epochEndsAt: l.epoch_started + l.epoch_seconds * 1000,
+    emissionBps: l.emission_bps,
+    vault: { address: l.vault_address, balance: l.vault_balance, reportedAt: l.vault_reported },
+    mining: {
+      miners: ew.miners,
+      active: (q.activeMiners.get(l.id, now - 120_000) as { n: number }).n,
+      epochWork: ew.units,
+      // rough network hashrate: the work credited in the last minute
+      hashrate: recent / 60,
+    },
+    buybacks: { count: bt.n, quoteIn: String(bt.quote_in), tokensOut: String(bt.tokens_out) },
+    distributed: String((q.distributed.get(l.id) as { n: number }).n),
+    createdAt: l.created_at,
+  };
+}
+
+// ------------------------------------------------------------------ routes
+
+type Handler = (ctx: { req: IncomingMessage; res: ServerResponse; params: string[]; url: URL; body: string }) => unknown;
+const routes: { method: string; pattern: RegExp; keeper?: boolean; handler: Handler }[] = [];
+const route = (method: string, pattern: RegExp, handler: Handler, keeper = false) => routes.push({ method, pattern, handler, keeper });
+
+route('GET', /^\/api\/meta$/, () => ({
+  brand: 'Ingot',
+  quote: { mint: config.quoteMint, symbol: config.quoteSymbol },
+  creatorFeeBps: config.creatorFeeBps,
+  demo: config.demo,
+  pq: {
+    challenge: pub.challenge,
+    ledger: pub.ledger,
+    guardian: { alg: pub.guardian.alg, fingerprint: pub.guardian.fingerprint, publicKey: pub.guardian.publicKey },
+    vaultKem: { alg: pub.vaultKem.alg, fingerprint: pub.vaultKem.fingerprint },
+  },
+}));
+
+route('GET', /^\/api\/stats$/, () => {
+  const ls = (q.launches.all() as any[]).map(launchView);
+  return {
+    launches: ls.length,
+    live: ls.filter((l) => l.status === 'live').length,
+    hashrate: ls.reduce((s, l) => s + l.mining.hashrate, 0),
+    miners: ls.reduce((s, l) => s + l.mining.active, 0),
+    ledgerHead: ledger.recent(1)[0]?.hash ?? null,
+  };
+});
+
+route('GET', /^\/api\/launches$/, () => (q.launches.all() as any[]).map(launchView));
+
+route('GET', /^\/api\/launches\/([\w-]+)$/, ({ params }) => {
+  const l = q.launch.get(params[0]);
+  if (!l) throw new HttpError(404, 'Unknown launch');
+  return {
+    ...launchView(l),
+    leaderboard: q.topMiners.all(params[0], (l as any).epoch),
+    epochs: q.epochsFor.all(params[0]),
+    recentBuybacks: q.buybacksFor.all(params[0]),
+  };
+});
+
+route('GET', /^\/api\/launch-terms$/, async () => {
+  try {
+    return await launchTerms();
+  } catch (e: any) {
+    throw new HttpError(503, `Could not read pump.fun state from RPC: ${e.message}`);
+  }
+});
+
+/** Step 1 of a launch: the browser sends the coin details, its wallet and the
+ *  mint public key it generated. We create + seal the fee wallet and return an
+ *  unsigned pump.fun create_v2 transaction (WBTC quote, 1% creator fee). */
+route('POST', /^\/api\/launches\/prepare$/, async ({ req, body }) => {
+  if (!allowPrepare(clientIp(req))) throw new HttpError(429, 'Too many launch attempts from this IP. Try again in an hour.');
+  const b = json(body);
+  const mint = String(b.mint ?? '');
+  const user = String(b.user ?? '');
+  if (!SOLANA_ADDRESS.test(mint) || !SOLANA_ADDRESS.test(user)) throw new HttpError(400, 'Mint and wallet must be Solana addresses');
+  if (q.launchByMint.get(mint)) throw new HttpError(409, 'Mint already used');
+  const name = String(b.name ?? '').trim().slice(0, 32);
+  const symbol = String(b.symbol ?? '').trim().toUpperCase().slice(0, 10);
+  if (!name || !/^[A-Z0-9]{2,10}$/.test(symbol)) throw new HttpError(400, 'Name and a 2–10 character ticker are required');
+  const imageUrl = String(b.imageUrl ?? '').trim();
+  if (imageUrl && !/^https:\/\/[^\s"'<>]{4,300}$/.test(imageUrl)) throw new HttpError(400, 'Image must be an https:// URL');
+  const initialBuy = String(b.initialBuy ?? '0');
+  if (!/^\d{1,18}$/.test(initialBuy)) throw new HttpError(400, 'Initial buy must be a whole number of base units');
+
+  let prepared;
+  try {
+    prepared = await prepareLaunch({ mint, user, name, symbol, initialBuy });
+  } catch (e: any) {
+    throw new HttpError(503, e.message);
+  }
+  const id = symbol.toLowerCase() + '-' + mint.slice(0, 4).toLowerCase();
+  const now = Date.now();
+  q.insertLaunch.run(
+    id, mint, name, symbol, String(b.description ?? '').slice(0, 280), imageUrl,
+    config.quoteMint, config.creatorFeeBps, 6, 'pending', config.epochSeconds, config.emissionBps, now, now,
+  );
+  db.prepare('UPDATE launches SET fee_wallet = ?, fee_wallet_sealed = ?, launcher = ? WHERE id = ?').run(
+    prepared.feeWallet, prepared.feeWalletSealed, user, id,
+  );
+  ledger.append('launch.prepared', {
+    id, mint, name, symbol, launcher: user, quoteMint: config.quoteMint, creatorFeeBps: config.creatorFeeBps,
+    feeWallet: prepared.feeWallet, feeWalletSealedTo: pub.vaultKem.fingerprint, feeWalletSealedHash: prepared.feeWalletSealedHash,
+  });
+  return { id, transaction: prepared.transaction, feeWallet: prepared.feeWallet, uri: prepared.uri };
+});
+
+/** Step 2: the browser reports the signature it sent. The keeper flips the
+ *  launch to live once it has checked the coin on-chain. */
+route('POST', /^\/api\/launches\/([\w-]+)\/submitted$/, ({ params, body }) => {
+  const l = q.launch.get(params[0]) as any;
+  if (!l || l.status !== 'pending') throw new HttpError(404, 'No pending launch');
+  const sig = String(json(body).signature ?? '');
+  if (!/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(sig)) throw new HttpError(400, 'Bad signature');
+  db.prepare('UPDATE launches SET create_tx = ? WHERE id = ? AND create_tx IS NULL').run(sig, l.id);
+  return { ok: true };
+});
+
+/** Token metadata JSON referenced by the coin's on-chain URI. */
+route('GET', /^\/api\/metadata\/([1-9A-HJ-NP-Za-km-z]{32,44})\.json$/, ({ params, res }) => {
+  const l = q.launchByMint.get(params[0]) as any;
+  if (!l) throw new HttpError(404, 'Unknown mint');
+  res.setHeader('cache-control', 'public, max-age=300');
+  res.setHeader('access-control-allow-origin', '*');
+  return {
+    name: l.name,
+    symbol: l.symbol,
+    description: `${l.description}${l.description ? '\n\n' : ''}Mined launch on Ingot: 1% creator fee buys back into a post-quantum sealed vault. Earn it by hashing in your browser — ${config.publicUrl}/l/${l.id}`,
+    image: l.image_url || `${config.publicUrl}/coin.svg`,
+    showName: true,
+    createdOn: config.publicUrl,
+    website: `${config.publicUrl}/l/${l.id}`,
+  };
+});
+
+route('POST', /^\/api\/mine\/challenge$/, ({ req, body }) => {
+  const b = json(body);
+  return mining.issue(String(b.launchId ?? ''), String(b.address ?? ''), clientIp(req));
+});
+
+route('POST', /^\/api\/mine\/share$/, ({ body }) => {
+  const b = json(body);
+  return mining.submit(String(b.challengeId ?? ''), Number(b.nonce));
+});
+
+route('GET', /^\/api\/miner\/([1-9A-HJ-NP-Za-km-z]{32,44})$/, ({ params }) => {
+  const address = params[0];
+  const allocations = (q.minerAllocs.all(address) as any[]).map((a) => ({
+    launchId: a.launch_id,
+    symbol: a.symbol,
+    name: a.name,
+    decimals: a.decimals,
+    epoch: a.epoch,
+    amount: a.amount,
+    work: a.work,
+    paidTx: a.paid_tx,
+  }));
+  return { address, current: q.minerWork.all(address), allocations };
+});
+
+/** Merkle proof that an allocation is part of a signed epoch root. */
+route('GET', /^\/api\/proof\/([\w-]+)\/(\d+)\/([1-9A-HJ-NP-Za-km-z]{32,44})$/, ({ params }) => {
+  const p = epochs.proof(params[0], Number(params[1]), params[2]);
+  if (!p) throw new HttpError(404, 'No allocation');
+  const leaf = allocationLeaf({ launchId: params[0], epoch: Number(params[1]), address: params[2], amount: p.amount });
+  return { ...p, verified: merkleVerify(leaf, p.proof, p.root) };
+});
+
+route('GET', /^\/api\/ledger$/, ({ url }) => {
+  const after = Number(url.searchParams.get('after') ?? 0);
+  return url.searchParams.has('after') ? ledger.list(after, 500) : ledger.recent(40);
+});
+
+route('GET', /^\/api\/ledger\/verify$/, () => verifyChain(ledger.list(0, 1000), keys.ledger.publicKey));
+
+// ---- keeper API (every request signed with the guardian's ML-DSA-87 key)
+
+route('GET', /^\/api\/keeper\/launches$/, () => q.allLaunches.all(), true);
+
+route('POST', /^\/api\/keeper\/confirm-launch$/, ({ body }) => {
+  const b = json(body);
+  const l = q.launch.get(String(b.id)) as any;
+  if (!l) throw new HttpError(404, 'Unknown launch');
+  const status = b.ok ? 'live' : 'paused';
+  db.prepare('UPDATE launches SET status = ?, decimals = ?, epoch_started = ? WHERE id = ?').run(status, Number(b.decimals ?? 6), Date.now(), l.id);
+  ledger.append(b.ok ? 'launch.live' : 'launch.rejected', { id: l.id, mint: l.mint, reason: b.reason ?? null, creator: b.creator ?? null, quoteMint: b.quoteMint ?? null });
+  return { ok: true, status };
+}, true);
+
+route('POST', /^\/api\/keeper\/vault$/, ({ body }) => {
+  const b = json(body);
+  const l = q.launch.get(String(b.id)) as any;
+  if (!l) throw new HttpError(404, 'Unknown launch');
+  if (!SOLANA_ADDRESS.test(String(b.address))) throw new HttpError(400, 'Bad vault address');
+  const balance = BigInt(String(b.balance ?? '0')).toString();
+  const rotated = l.vault_address !== b.address;
+  db.prepare('UPDATE launches SET vault_address = ?, vault_balance = ?, vault_reported = ? WHERE id = ?').run(b.address, balance, Date.now(), l.id);
+  if (rotated) {
+    ledger.append('vault.rotated', {
+      launchId: l.id,
+      from: l.vault_address,
+      to: b.address,
+      sealedTo: pub.vaultKem.fingerprint,
+      sealedKeyHash: String(b.sealedKeyHash ?? ''),
+      tx: b.tx ?? null,
+    });
+  }
+  return { ok: true, rotated };
+}, true);
+
+route('POST', /^\/api\/keeper\/buyback$/, ({ body }) => {
+  const b = json(body);
+  const l = q.launch.get(String(b.id)) as any;
+  if (!l) throw new HttpError(404, 'Unknown launch');
+  const quoteIn = BigInt(String(b.quoteIn)).toString();
+  const tokensOut = BigInt(String(b.tokensOut)).toString();
+  db.prepare('INSERT INTO buybacks (launch_id, quote_in, tokens_out, tx, at) VALUES (?, ?, ?, ?, ?)').run(l.id, quoteIn, tokensOut, String(b.tx), Date.now());
+  ledger.append('buyback', { launchId: l.id, quoteMint: l.quote_mint, quoteIn, tokensOut, tx: String(b.tx), feeClaimTx: b.feeClaimTx ?? null, vault: l.vault_address });
+  return { ok: true };
+}, true);
+
+route('GET', /^\/api\/keeper\/releases$/, () =>
+  (q.releases.all() as any[]).map((r) => ({
+    id: r.id,
+    status: r.status,
+    oracle: JSON.parse(r.oracle_sig),
+    guardian: r.guardian_sig ? JSON.parse(r.guardian_sig) : null,
+    allocations: q.allocsFor.all(r.launch_id, r.epoch),
+  })), true);
+
+/** Keeper co-signs a release after recomputing its Merkle root. 2-of-2: oracle + guardian. */
+route('POST', /^\/api\/keeper\/approve$/, ({ body }) => {
+  const b = json<{ id: string; guardian?: Signed<ReleasePayload>; reject?: string }>(body);
+  const r = q.release.get(String(b.id)) as any;
+  if (!r) throw new HttpError(404, 'Unknown release');
+  if (b.reject) {
+    db.prepare("UPDATE releases SET status = 'rejected' WHERE id = ?").run(r.id);
+    ledger.append('release.rejected', { releaseId: r.id, reason: b.reject });
+    return { ok: true };
+  }
+  if (!b.guardian || canonical(b.guardian.payload) !== r.payload || !verify(guardianPk, 'release', b.guardian))
+    throw new HttpError(400, 'Guardian signature does not cover this release');
+  db.prepare("UPDATE releases SET guardian_sig = ?, status = 'approved' WHERE id = ?").run(JSON.stringify(b.guardian), r.id);
+  ledger.append('release.approved', { releaseId: r.id, oracle: pub.ledger.fingerprint, guardian: b.guardian.signer, threshold: '2-of-2' });
+  return { ok: true };
+}, true);
+
+route('POST', /^\/api\/keeper\/paid$/, ({ body }) => {
+  const b = json<{ id: string; payments: { address: string; tx: string }[] }>(body);
+  const r = q.release.get(String(b.id)) as any;
+  if (!r || r.status !== 'approved') throw new HttpError(409, 'Release is not approved');
+  const mark = db.prepare('UPDATE allocations SET paid_tx = ? WHERE launch_id = ? AND epoch = ? AND address = ? AND paid_tx IS NULL');
+  for (const p of b.payments ?? []) mark.run(String(p.tx), r.launch_id, r.epoch, String(p.address));
+  const left = db.prepare('SELECT COUNT(*) AS n FROM allocations WHERE launch_id = ? AND epoch = ? AND paid_tx IS NULL').get(r.launch_id, r.epoch) as { n: number };
+  if (left.n === 0) db.prepare("UPDATE releases SET status = 'paid' WHERE id = ?").run(r.id);
+  ledger.append('release.paid', { releaseId: r.id, launchId: r.launch_id, epoch: r.epoch, txs: [...new Set((b.payments ?? []).map((p) => p.tx))], remaining: left.n });
+  return { ok: true, remaining: left.n };
+}, true);
+
+// ------------------------------------------------------------------ static web app
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json',
+};
+
+async function serveStatic(url: URL, res: ServerResponse) {
+  if (!existsSync(config.webDist)) return send(res, 404, { error: 'Web app not built. Run: npm run build' });
+  const safe = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
+  let file = join(config.webDist, safe);
+  if (!file.startsWith(config.webDist) || !existsSync(file) || !extname(file)) file = join(config.webDist, 'index.html');
+  const data = await readFile(file);
+  res.writeHead(200, {
+    'content-type': MIME[extname(file)] ?? 'application/octet-stream',
+    'cache-control': file.includes(`${join('assets', '')}`) ? 'public, max-age=31536000, immutable' : 'no-cache',
+  });
+  res.end(data);
+}
+
+// ------------------------------------------------------------------ server
+
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  'content-security-policy':
+    "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https:; worker-src 'self' blob:; frame-ancestors 'none'",
+};
+
+const server = createServer(async (req, res) => {
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  const url = new URL(req.url ?? '/', 'http://local');
+  try {
+    if (!url.pathname.startsWith('/api/')) return await serveStatic(url, res);
+    const match = routes.find((r) => r.method === req.method && r.pattern.test(url.pathname));
+    if (!match) throw new HttpError(404, 'Not found');
+    const body = req.method === 'GET' ? '' : await readBody(req);
+    if (match.keeper && !keeperOk(req.method!, url.pathname, body, req.headers['x-ingot-auth'] as string | undefined))
+      throw new HttpError(401, 'Keeper signature required');
+    const params = url.pathname.match(match.pattern)!.slice(1);
+    send(res, 200, await match.handler({ req, res, params, url, body }));
+  } catch (e: any) {
+    const status = e instanceof HttpError || e instanceof MiningError ? e.status : 500;
+    if (status === 500) console.error(e);
+    send(res, status, { error: status === 500 ? 'Internal error' : e.message });
+  }
+});
+
+if (config.demo) seedDemo();
+
+setInterval(() => {
+  try {
+    epochs.tick();
+    mining.gc();
+  } catch (e) {
+    console.error('epoch tick failed', e);
+  }
+}, 5_000);
+
+server.listen(config.port, () => {
+  console.log(`Ingot server on http://localhost:${config.port}${config.demo ? '  (DEMO mode)' : ''}`);
+  console.log(`  challenge key ${pub.challenge.alg} ${pub.challenge.fingerprint}`);
+  console.log(`  ledger key    ${pub.ledger.alg} ${pub.ledger.fingerprint}`);
+  console.log(`  guardian key  ${pub.guardian.alg} ${pub.guardian.fingerprint}`);
+});
+
+// ------------------------------------------------------------------ demo data
+
+/** Local-only sample launches so the UI and miner can be tried without mainnet. */
+function seedDemo() {
+  if ((db.prepare('SELECT COUNT(*) AS n FROM launches').get() as { n: number }).n > 0) return;
+  const now = Date.now();
+  const demo = [
+    { id: 'amth-demo', name: 'Amethyst', symbol: 'AMTH', desc: 'Demo launch. Vault balance is simulated.', vault: 184_250_000_000_000n },
+    { id: 'citr-demo', name: 'Citrine', symbol: 'CITR', desc: 'Demo launch. Vault balance is simulated.', vault: 42_900_000_000_000n },
+  ];
+  for (const d of demo) {
+    q.insertLaunch.run(d.id, null, d.name, d.symbol, d.desc, '', config.quoteMint, config.creatorFeeBps, 6, 'live', 120, config.emissionBps, now, now - 1000);
+    const fakeVault = 'DEMo' + bytesToHex(randomBytes(20)).replace(/[0lIO]/g, 'x').slice(0, 36);
+    db.prepare('UPDATE launches SET vault_address = ?, vault_balance = ?, vault_reported = ? WHERE id = ?').run(fakeVault, d.vault.toString(), now, d.id);
+    ledger.append('launch.live', { id: d.id, demo: true, name: d.name, symbol: d.symbol, quoteMint: config.quoteMint, creatorFeeBps: config.creatorFeeBps });
+    db.prepare('INSERT INTO buybacks (launch_id, quote_in, tokens_out, tx, at) VALUES (?, ?, ?, ?, ?)').run(d.id, '1250000', d.vault.toString(), 'demo', now);
+    ledger.append('buyback', { launchId: d.id, demo: true, quoteMint: config.quoteMint, quoteIn: '1250000', tokensOut: d.vault.toString(), tx: 'demo' });
+  }
+  console.log('Seeded demo launches');
+}
