@@ -28,51 +28,73 @@ export function Home() {
         </div>
       </div>
 
-      <HashStream />
-
-      <div className="grid g4">
-        <div className="panel stat"><div className="k">Network hashrate</div><div className="v">{hashrate(stats?.hashrate ?? 0)}</div><div className="s">all launches</div></div>
-        <div className="panel stat"><div className="k">Active miners</div><div className="v">{stats?.miners ?? '—'}</div><div className="s">last 2 minutes</div></div>
-        <div className="panel stat"><div className="k">Live launches</div><div className="v">{stats ? `${stats.live} of ${stats.launches}` : '—'}</div><div className="s">mining now</div></div>
-        <div className="panel stat"><div className="k">Ledger head</div><div className="v">{short(stats?.ledgerHead, 4)}</div><div className="s"><Link to="/ledger">Verify it yourself</Link></div></div>
+      <div className="panel flush">
+        <HashStream />
+        <div className="cells c4">
+          <div><div className="k">Network hashrate</div><div className="v">{hashrate(stats?.hashrate ?? 0)}</div><div className="s">across all launches</div></div>
+          <div><div className="k">Active miners</div><div className="v">{stats?.miners ?? '—'}</div><div className="s">in the last 2 minutes</div></div>
+          <div><div className="k">Live launches</div><div className="v">{stats ? stats.live : '—'}</div><div className="s">{stats ? `of ${stats.launches} created` : ' '}</div></div>
+          <div><div className="k">Ledger head</div><div className="v">{short(stats?.ledgerHead, 4)}</div><div className="s"><Link to="/ledger">Verify it yourself</Link></div></div>
+        </div>
       </div>
 
-      <section id="launches">
-        <div className="section-title"><h2>Launches</h2><Link to="/launch" className="btn sm">New launch</Link></div>
+      <section id="launches" style={{ paddingTop: 64 }}>
+        <div className="section-title">
+          <h2>Launches</h2>
+          <span className="kicker">{launches ? `${launches.length} coin${launches.length === 1 ? '' : 's'} · press one to mine it` : ''}</span>
+        </div>
         {!launches ? (
           <div className="panel empty">Loading…</div>
-        ) : launches.length === 0 ? (
-          <div className="panel empty">No launches yet. <Link to="/launch">Be the first.</Link></div>
         ) : (
-          <div className="grid g3">{launches.map((l) => <LaunchCard key={l.id} l={l} />)}</div>
+          <div className="cards">
+            {launches.map((l) => <LaunchCard key={l.id} l={l} />)}
+            <Link to="/launch" className="panel card lcard new">
+              <div className="plus" aria-hidden="true">+</div>
+              <b>{launches.length ? 'Launch your own' : 'Launch the first coin'}</b>
+              <span>Paired with WBTC on pump.fun. One transaction, no presale.</span>
+            </Link>
+          </div>
         )}
       </section>
 
       <section>
         <div className="section-title"><h2>How it works</h2><span className="kicker">No presale. No dev allocation.</span></div>
-        <div className="grid g4 steps">
-          <div className="panel step"><h4>Launch on pump.fun</h4><p>Coins are created by pump.fun's own program, paired with WBTC, with a 1% creator fee. A Ingot fee wallet is the creator, not the dev.</p></div>
-          <div className="panel step"><h4>Fees buy back</h4><p>Every trade pays 1% in WBTC. The keeper claims it and buys the coin. Every buyback is on the public ledger.</p></div>
-          <div className="panel step"><h4>Stacked in the vault</h4><p>Bought coins sit in a vault whose key is sealed with ML-KEM-1024. Releases need two ML-DSA-87 signatures.</p></div>
-          <div className="panel step"><h4>Mined out by hashing</h4><p>Your browser does SHA-256d work, like Bitcoin. Each epoch, a slice of the vault is paid out by share of work.</p></div>
+        <div className="panel flush cells c4 flow">
+          <div><div className="n">01</div><h4>Launch on pump.fun</h4><p>pump.fun's own program creates the coin, paired with WBTC. A sealed fee wallet is the creator, not the dev.</p></div>
+          <div><div className="n">02</div><h4>Fees buy it back</h4><p>Every trade pays a 1% creator fee in WBTC. The keeper claims it and buys the coin on the open market.</p></div>
+          <div><div className="n">03</div><h4>Stacked in the vault</h4><p>Bought coins sit in a vault whose key is sealed with ML-KEM-1024. Releases need two ML-DSA-87 signatures.</p></div>
+          <div><div className="n">04</div><h4>Mined out by hashing</h4><p>Your browser does SHA-256d work, like Bitcoin. Each epoch, a slice of the vault is paid out by share of work.</p></div>
         </div>
       </section>
 
       <section>
-        <div className="grid g2">
+        <div className="grid g2 split">
           <div className="panel">
-            <h3>Why mining instead of buying</h3>
+            <h3 className="strong">Why mining instead of buying</h3>
             <p style={{ margin: 0 }}>
               Sniping bots win buying races. Mining pays for hashing, so a bot only earns what its hardware earns.
               The only coins anyone gets without buying are the ones the fee bought back and the network mined out.
             </p>
+            <div className="chips"><span className="chip">no presale</span><span className="chip">no dev allocation</span><span className="chip">no signature to mine</span></div>
           </div>
           <div className="panel">
-            <h3>Post-quantum, honestly</h3>
+            <h3 className="strong">Post-quantum, honestly</h3>
             <p style={{ margin: 0 }}>
               Everything Ingot controls uses NIST post-quantum crypto. Solana accounts themselves are still Ed25519,
               which nothing off-chain can change. <Link to="/security" className="ice">See what is and isn't covered</Link>
             </p>
+            <div className="chips"><span className="chip gold">ML-DSA-87</span><span className="chip gold">ML-KEM-1024</span><span className="chip gold">SHA3-256</span><span className="chip gold">SHA-256d</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section style={{ paddingBottom: 0 }}>
+        <div className="panel closing">
+          <h2>Got a coin in mind?</h2>
+          <p>One transaction on pump.fun. The fee wallet, the vault and the mining pool are set up for you.</p>
+          <div className="cta">
+            <Link to="/launch" className="btn primary lg">Launch a coin</Link>
+            <Link to="/security" className="btn lg">How it's secured</Link>
           </div>
         </div>
       </section>

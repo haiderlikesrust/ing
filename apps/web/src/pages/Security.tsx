@@ -22,23 +22,23 @@ export function Security() {
   }, []);
   return (
     <div className="wrap">
-      <section style={{ maxWidth: 860 }}>
-        <span className="kicker">quantum safety</span>
+      <div className="page-head" style={{ maxWidth: 780 }}>
+        <span className="eyebrow">Security</span>
         <h1 className="page-title">What's post-quantum, and what isn't</h1>
-        <p className="muted" style={{ fontSize: 16 }}>
+        <p className="lede">
           Ingot uses no on-chain program of its own. Everything it runs off-chain uses the NIST post-quantum standards: ML-DSA (FIPS 204), ML-KEM (FIPS 203) and SHA-3 (FIPS 202).
           The one exception is Solana itself. Its accounts are Ed25519, and we say so plainly instead of hiding it.
         </p>
-      </section>
-      <section>
+      </div>
+      <section style={{ paddingTop: 12 }}>
         <div className="panel table-wrap">
           <table style={{ minWidth: 680 }}>
             <thead><tr><th>Layer</th><th>Primitive</th><th>What it protects</th><th>Status</th></tr></thead>
             <tbody>
               {rows.map(([layer, prim, what, s]) => (
                 <tr key={layer}>
-                  <td style={{ fontWeight: 700 }}>{layer}</td>
-                  <td className="mono" style={{ color: 'var(--ice)' }}>{prim}</td>
+                  <td style={{ fontWeight: 500 }}>{layer}</td>
+                  <td className="mono" style={{ color: 'var(--accent)', fontSize: 12.5 }}>{prim}</td>
                   <td className="muted">{what}</td>
                   <td>{s === 'pq' ? <span className="status live">post-quantum</span> : s === 'partial' ? <span className="status pending">mitigated</span> : <span className="status paused">classical</span>}</td>
                 </tr>

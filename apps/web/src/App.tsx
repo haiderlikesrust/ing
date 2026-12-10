@@ -11,7 +11,6 @@ import { Security } from './pages/Security.tsx';
 
 const LINKS: [string, string][] = [
   ['/', 'Launches'],
-  ['/launch', 'Create'],
   ['/me', 'Rewards'],
   ['/ledger', 'Ledger'],
   ['/security', 'Security'],
@@ -60,15 +59,31 @@ export function App() {
             </button>
           </div>
         </div>
-        <nav className={'nav-sheet' + (menu ? ' open' : '')} aria-label="Menu">{links}</nav>
+        <nav className={'nav-sheet' + (menu ? ' open' : '')} aria-label="Menu">
+          {links}
+          <Link to="/launch">Launch a coin</Link>
+        </nav>
       </header>
-      <main>{page}</main>
+      <main key={path}>{page}</main>
       <footer>
         <div className="wrap">
           <div>
-            <b>{BRAND.toLowerCase()}</b> · mined launches on pump.fun, paired with WBTC
+            <div className="foot-brand">
+              <Logo size={18} />
+              {BRAND.toLowerCase()}
+            </div>
+            <p>Mined launches on pump.fun, paired with WBTC. No presale, no dev allocation, no program of our own.</p>
           </div>
-          <div className="mono">ledger key {meta?.pq.ledger.fingerprint ?? '…'}</div>
+          <div>
+            <nav aria-label="Footer">
+              <Link to="/">Launches</Link>
+              <Link to="/launch">Launch a coin</Link>
+              <Link to="/me">Rewards</Link>
+              <Link to="/ledger">Ledger</Link>
+              <Link to="/security">Security</Link>
+            </nav>
+            <div className="foot-key">ledger key {meta?.pq.ledger.fingerprint ?? '…'}</div>
+          </div>
         </div>
       </footer>
     </>
