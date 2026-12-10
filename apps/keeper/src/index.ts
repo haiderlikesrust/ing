@@ -32,7 +32,7 @@ import { planTable, tableRentLamports } from '../../../packages/coin/src/lookup.
 import { config } from './config.ts';
 import { createClient } from './client.ts';
 import { gasWallet, readVaults, unlock, writeVaults, type Custody } from './keys.ts';
-import { closeTokenAccountIx, connection, log, send, slotForNewTable, tokenBalance, topUpIx, transferIxs } from './chain.ts';
+import { closeTokenAccountIx, connection, lamportsOf, log, send, slotForNewTable, tokenBalance, topUpIx, transferIxs } from './chain.ts';
 
 const custody = unlock();
 const api = createClient(custody.guardian);
@@ -141,7 +141,7 @@ async function buyback(l: LaunchRow) {
 
       // On a SOL pair the gas wallet funds the reserve first, so no fee is ever spent on rent.
       if (sol) {
-        const have = BigInt(await connection.getBalance(fee.publicKey));
+        const have = BigInt(await lamportsOf(fee.publicKey));
         if (have < reserve) await send([topUpIx(g.publicKey, fee.publicKey, Number(reserve - have))], g);
       }
 
@@ -161,7 +161,7 @@ async function buyback(l: LaunchRow) {
       }
 
       // b) spend everything the fee wallet collected on the coin: all its WBTC, or all its SOL above the reserve
-      const lamports = BigInt(await connection.getBalance(fee.publicKey));
+      const lamports = BigInt(await lamportsOf(fee.publicKey));
       const quoteIn = sol ? (lamports > reserve ? lamports - reserve : 0n) : await tokenBalance(fee.publicKey, quoteMint, quoteTokenProgram);
       const min = sol ? config.minBuybackLamports : config.minBuybackQuote;
       if (quoteIn < min) {
@@ -357,7 +357,7 @@ async function ensureLookupTable() {
 
   const adding = plan.batches.flat().length;
   const need = (plan.create ? tableRentLamports(adding) : 32 * 6960 * adding) + 200_000 * plan.batches.length;
-  const balance = await connection.getBalance(gasKey);
+  const balance = await lamportsOf(gasKey);
   if (balance < need) {
     return noteOnce(`lookup table: the gas wallet needs ${(need / 1e9).toFixed(4)} SOL to ${plan.create ? 'create our own table' : `add ${adding} accounts`} (it has ${(balance / 1e9).toFixed(4)}). Until then launches use the public tables.`);
   }

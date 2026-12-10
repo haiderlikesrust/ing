@@ -37,8 +37,31 @@ export async function send(ixs: TransactionInstruction[], payer: Keypair, signer
   const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: false, maxRetries: 3 });
   const res = await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, 'confirmed');
   if (res.value.err) throw new Error(`tx ${sig} failed: ${JSON.stringify(res.value.err)}`);
+  sentSlot = Math.max(sentSlot, res.context.slot);
   return sig;
 }
+
+/** The slot by which the last transaction sent from here was confirmed. */
+let sentSlot = 0;
+/**
+ * Run a balance read so that it sees everything this process has sent. RPC providers spread requests
+ * over nodes that are a little apart, so a read right after a confirmed transaction can land on a node
+ * that has not seen it yet (a fee wallet read as empty just after its fees were claimed). The read
+ * names the slot it must be at least as new as; a node that is behind refuses, and it is asked again.
+ */
+async function seeingOwnSends<T>(read: (minContextSlot: number | undefined) => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await read(sentSlot || undefined);
+    } catch (e: any) {
+      if (i >= 40 || !/minimum context slot/i.test(String(e?.message ?? e))) throw e;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+}
+
+/** An account's SOL balance in lamports, never older than this process's own last transaction. */
+export const lamportsOf = (address: PublicKey) => seeingOwnSends((minContextSlot) => connection.getBalance(address, { commitment: 'confirmed', minContextSlot }));
 
 /**
  * A slot a new lookup table can be created from. The chain only accepts a slot that is in its list of
@@ -59,7 +82,7 @@ export async function slotForNewTable(): Promise<number> {
 
 export async function tokenBalance(owner: PublicKey, mint: PublicKey, program = TOKEN_2022_PROGRAM_ID): Promise<bigint> {
   const ata = getAssociatedTokenAddressSync(mint, owner, true, program);
-  const info = await connection.getAccountInfo(ata);
+  const info = await seeingOwnSends((minContextSlot) => connection.getAccountInfo(ata, { commitment: 'confirmed', minContextSlot }));
   if (!info) return 0n;
   return unpackAccount(ata, info, program).amount;
 }
