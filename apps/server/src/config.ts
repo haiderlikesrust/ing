@@ -2,6 +2,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { b64, type SigningKey } from '../../../packages/pq/src/index.ts';
 import type { PairKey } from '../../../packages/coin/src/quotes.ts';
+import { looksLikeBitcoinAddress } from '../../../packages/coin/src/btc.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
 const env = (k: string, d?: string) => process.env[k] ?? d;
@@ -23,6 +24,24 @@ function pairs(): PairKey[] {
   const wanted = env('PAIRS', 'sol,wbtc')!.toLowerCase().split(',').map((s) => s.trim());
   const known = wanted.filter((p): p is PairKey => p === 'sol' || p === 'wbtc');
   return known.length ? [...new Set(known)] : ['wbtc'];
+}
+
+/** How a Bitcoin block reward would be shared, in percent: the finder, that coin's miners in the same round, Ingot. */
+function prizeSplit(): { finder: number; miners: number; platform: number } {
+  const [finder, miners, platform] = env('BTC_PRIZE_SPLIT', '50,40,10')!.split(',').map((n) => Number(n.trim()));
+  if ([finder, miners, platform].every((n) => Number.isFinite(n) && n >= 0) && finder + miners + platform === 100) return { finder, miners, platform };
+  console.warn('[config] BTC_PRIZE_SPLIT must be three percentages adding up to 100; using 50,40,10');
+  return { finder: 50, miners: 40, platform: 10 };
+}
+
+/** The Bitcoin lottery ticket: off until a payout address is set. */
+function bitcoin() {
+  const address = env('BTC_PAYOUT_ADDRESS', '')!.trim();
+  if (address && !looksLikeBitcoinAddress(address)) {
+    console.warn('[config] BTC_PAYOUT_ADDRESS is not a mainnet Bitcoin address; the Bitcoin ticket stays off');
+    return { address: '', pool: '', worker: '', prize: prizeSplit() };
+  }
+  return { address, pool: env('BTC_POOL', 'public-pool.io:21496')!.trim(), worker: env('BTC_WORKER', 'ingot')!.trim().replace(/[^\w-]/g, ''), prize: prizeSplit() };
 }
 
 export const config = {
@@ -53,6 +72,7 @@ export const config = {
   maxBits: 44,
   startBits: 16,
   maxChallengesPerIpPerMinute: 30,
+  bitcoin: bitcoin(),
   demo: env('DEMO', '0') === '1',
   trustProxy: env('TRUST_PROXY', '0') === '1',
 };

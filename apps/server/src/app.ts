@@ -9,6 +9,7 @@ import { createMining, MiningError } from './mining.ts';
 import { allocationLeaf, createEpochs, type ReleasePayload } from './epochs.ts';
 import { createKeeperAuth } from './keeperAuth.ts';
 import { launchTerms, prepareLaunch, pumpState, solCreatorFeeBps } from './pump.ts';
+import { createBitcoinFeed } from './bitcoin.ts';
 import { feePercent, quoteOf, type PairKey } from '../../../packages/coin/src/quotes.ts';
 import { createImages, MAX_IMAGE_BYTES, parseImage } from './images.ts';
 import { normalizeTwitter, normalizeWebsite, twitterUrl } from '../../../packages/coin/src/links.ts';
@@ -18,7 +19,15 @@ const pub = loadPublicKeys();
 const guardianPk = b64.dec(pub.guardian.publicKey);
 const db = openDb(config.dbPath);
 const ledger = createLedger(db, keys.ledger);
-const mining = createMining(db, keys.challenge);
+const bitcoinFeed = createBitcoinFeed(config.bitcoin);
+const mining = createMining(db, keys.challenge, {
+  feed: bitcoinFeed,
+  // A share met Bitcoin's own target. Record who found it, signed, before anything else can happen.
+  onBlock: (b) => {
+    console.log(`[bitcoin] BLOCK ${b.height} FOUND by ${b.address} on ${b.launchId}: ${b.hash} · pool ${b.accepted ? 'accepted' : 'DID NOT accept'} it`);
+    ledger.append('bitcoin.block', { ...b, payoutAddress: config.bitcoin.address, pool: config.bitcoin.pool, prize: config.bitcoin.prize });
+  },
+});
 const epochs = createEpochs(db, keys.ledger, ledger);
 const keeperOk = createKeeperAuth(db, guardianPk);
 const images = createImages(db);
@@ -326,9 +335,17 @@ route('GET', /^\/api\/metadata\/([1-9A-HJ-NP-Za-km-z]{32,44})\.json$/, ({ params
   };
 });
 
+// The Bitcoin ticket: what is being mined, the honest size of the task, and the closest anyone has come.
+route('GET', /^\/api\/bitcoin$/, () => ({
+  ...bitcoinFeed.status(),
+  prize: config.bitcoin.prize,
+  closest: db.prepare('SELECT address, bits, hash, height, launch_id AS launchId, at FROM btc_best ORDER BY bits DESC, at ASC LIMIT 5').all(),
+  blocksFound: (db.prepare("SELECT COUNT(*) AS n FROM ledger WHERE kind = 'bitcoin.block'").get() as { n: number }).n,
+}));
+
 route('POST', /^\/api\/mine\/challenge$/, ({ req, body }) => {
   const b = json(body);
-  return mining.issue(String(b.launchId ?? ''), String(b.address ?? ''), clientIp(req));
+  return mining.issue(String(b.launchId ?? ''), String(b.address ?? ''), clientIp(req), b.bitcoin === true);
 });
 
 route('POST', /^\/api\/mine\/share$/, ({ body }) => {
@@ -535,6 +552,7 @@ export function start() {
   const readPump = () => pumpState().catch((e) => console.warn(`[pump] could not read pump.fun state: ${e.message}`));
   readPump();
   pumpTimer = setInterval(readPump, 600_000);
+  bitcoinFeed.start();
   timer = setInterval(() => {
     try {
       epochs.tick();
@@ -552,6 +570,7 @@ export function start() {
 export function stop() {
   clearInterval(timer);
   clearInterval(pumpTimer);
+  bitcoinFeed.stop();
   db.close();
 }
 

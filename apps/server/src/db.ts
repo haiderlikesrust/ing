@@ -90,6 +90,16 @@ export function openDb(file: string) {
     CREATE INDEX IF NOT EXISTS allocations_unpaid ON allocations(launch_id) WHERE paid_tx IS NULL;
     CREATE INDEX IF NOT EXISTS allocations_address ON allocations(address);
 
+    -- Each miner's closest hash to a real Bitcoin block (most leading zero bits).
+    CREATE TABLE IF NOT EXISTS btc_best (
+      address   TEXT PRIMARY KEY,
+      bits      INTEGER NOT NULL,
+      hash      TEXT NOT NULL,
+      height    INTEGER NOT NULL,
+      launch_id TEXT NOT NULL,
+      at        INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS releases (
       id         TEXT PRIMARY KEY,
       launch_id  TEXT NOT NULL,
@@ -147,6 +157,9 @@ export function openDb(file: string) {
   `);
   // Columns added after the first release. Older code ignores them, so a rollback still works.
   addColumn(db, 'launches', 'website', "TEXT NOT NULL DEFAULT ''");
+  // Bitcoin ticket: the 76-byte block header a challenge was issued on, and what the pool needs to take a share for it
+  addColumn(db, 'challenges', 'btc_header', 'TEXT');
+  addColumn(db, 'challenges', 'btc_job', 'TEXT');
   addColumn(db, 'launches', 'twitter', "TEXT NOT NULL DEFAULT ''"); // handle without the @
   return db;
 }

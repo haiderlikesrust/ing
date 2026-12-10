@@ -1,5 +1,6 @@
 import { HashStream } from '../components/HashStream.tsx';
 import { LaunchCard } from '../components/LaunchCard.tsx';
+import { BitcoinTicket } from '../components/BitcoinTicket.tsx';
 import { usePoll } from '../hooks.ts';
 import { Link } from '../router.tsx';
 import { useEffect, useState } from 'react';
@@ -72,6 +73,8 @@ export function Home() {
           <div><div className="n">04</div><h4>Mined out by hashing</h4><p>Your browser does SHA-256d work, like Bitcoin. {payout}</p></div>
         </div>
       </section>
+
+      <BitcoinTicket poolHashrate={stats?.hashrate ?? 0} />
 
       <section>
         <div className="grid">

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { LaunchDetail } from '../api.ts';
+import type { Bitcoin, LaunchDetail } from '../api.ts';
 import { usePoll, useNow } from '../hooks.ts';
-import { ago, countdown, every, hashrate, short, solscan, tokens, work } from '../format.ts';
+import { ago, countdown, every, hashrate, longTime, short, solscan, tokens, work } from '../format.ts';
+import { blockSeconds, prizeRule } from '../components/BitcoinTicket.tsx';
 import { CoinImage, CoinLinks } from '../components/LaunchCard.tsx';
 import { Miner, type MinerStats } from '../mining/miner.ts';
 import { connectWallet, isAddress, savedAddress, saveAddress } from '../wallet.ts';
@@ -130,6 +131,7 @@ export function LaunchPage({ id }: { id: string }) {
 
 function MinerPanel({ launch, emission }: { launch: LaunchDetail; emission: bigint }) {
   const cores = navigator.hardwareConcurrency || 4;
+  const { data: bitcoin } = usePoll<Bitcoin>('/api/bitcoin', 60_000);
   const [address, setAddress] = useState(savedAddress());
   const [threads, setThreads] = useState(Math.max(1, Math.floor(cores / 2)));
   const [intensity, setIntensity] = useState(0.8);
@@ -176,7 +178,7 @@ function MinerPanel({ launch, emission }: { launch: LaunchDetail; emission: bigi
               <input className="mono" placeholder="Your wallet address" value={address} disabled={running} onChange={(e) => setAddress(e.target.value.trim())} />
               <button className="btn" disabled={running} onClick={() => connectWallet().then(setAddress).catch((e) => setErr(e.message))}>Connect</button>
             </div>
-            <div className="hint">Mining needs no signature. Your address is hashed into every share, so nobody can claim your work.</div>
+            <div className="hint">Mining needs no signature. Every piece of work is issued to your address alone, so nobody can claim your shares.</div>
           </div>
 
           <div className="grid g2" style={{ gap: 14 }}>
@@ -204,6 +206,23 @@ function MinerPanel({ launch, emission }: { launch: LaunchDetail; emission: bigi
             <div className="stat"><div className="k">Your epoch share</div><div className="v">{(myShare * 100).toFixed(2)}%</div></div>
             <div className="stat"><div className="k">Est. reward</div><div className="v">≈{tokens(estReward, launch.decimals)}</div></div>
           </div>
+          {stats?.btc && (
+            <div className="ticket">
+              <div className="ticket-top">
+                <span className="eyebrow">Bitcoin ticket</span>
+                <span className="muted">block {stats.btc.height.toLocaleString()}</span>
+              </div>
+              <div className="ticket-bits">
+                <b>{stats.btc.best}</b> of {stats.btc.needBits} zero bits
+              </div>
+              <div className="meter"><i style={{ width: `${Math.min(100, (stats.btc.best / stats.btc.needBits) * 100)}%` }} /></div>
+              <div className="muted ticket-note">
+                {stats.btc.block
+                  ? 'One of your hashes met Bitcoin\'s target and was sent to the network. It is recorded in the ledger.'
+                  : <>Your closest hash to a real Bitcoin block. Each extra bit is twice as hard{bitcoin?.difficulty && stats.hashrate > 0 ? <>; at this speed a block would take about {longTime(blockSeconds(bitcoin, stats.hashrate))}</> : null}. {bitcoin ? `If it ever hits: ${prizeRule(bitcoin.prize)}.` : ''}</>}
+              </div>
+            </div>
+          )}
           <div className="spacer" />
           <div className="log">
             {(stats?.log ?? []).map((x) => (

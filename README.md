@@ -41,6 +41,7 @@ rotation, no key held in plaintext longer than one transaction) but can't remove
 
 ```
 packages/pq/          ML-DSA, ML-KEM sealing, SHA3 Merkle, PoW, passphrase wrap (noble, audited libs)
+packages/coin/        pairs, links, and Bitcoin block headers (btc.ts) with the fast mining loop (btcminer.ts)
 apps/server/          public API: mining pool, epochs, signed ledger, launch builder, keeper API
 apps/web/             React site: launches, browser miner (Web Workers), launch flow, ledger verifier
 apps/keeper/          the only process that moves funds: confirm → buyback → release → rotate
@@ -125,6 +126,34 @@ launched afterwards. A round that pays nobody (no miners, or an empty vault) wri
 does pay writes four signed ledger entries (epoch, release proposed, approved, paid) plus the release itself,
 roughly 40 KB, so a coin mined around the clock adds about 55 MB a day to the database. Each round also costs
 the gas wallet one transaction per five miners.
+
+**The Bitcoin ticket.** Set `BTC_PAYOUT_ADDRESS` to a Bitcoin address you control and every share becomes a
+real attempt at the current Bitcoin block. The server keeps one Stratum connection to a solo mining pool
+(`BTC_POOL`, default `public-pool.io:21496`), which supplies block templates that pay that address. Each
+mining challenge then carries a genuine 80-byte Bitcoin header, unique per challenge through the pool's
+extranonce, signed with ML-DSA-65 like every challenge. Bitcoin and Ingot both use double SHA-256, so the
+browser does the same work as before: a hash with enough zero bits for our difficulty is an Ingot share,
+and the server also compares it with Bitcoin's own target. A share that clears the pool's share difficulty
+is forwarded to the pool; one that clears Bitcoin's target is a block, which the pool broadcasts and the
+server writes to the signed ledger as `bitcoin.block` with the finder's address, coin and round. Each
+miner's closest hash is kept (`btc_best`) and shown on the site.
+
+- **Odds.** The network does about 10^21 hashes a second. A thousand browsers at 10 MH/s each would expect
+  one block roughly every two million years. The site states this next to the prize; never advertise it as income.
+- **Prize.** `BTC_PRIZE_SPLIT` (default `50,40,10`) is the percentage for the finder, for that coin's miners
+  in the same round (by work, from the `work` table), and for Ingot. The pool pays one address, so the split
+  is paid out **by hand**: it is a promise the site makes, not something the code enforces.
+- **No Bitcoin key on any server.** Only the receiving address is configured.
+- **Fallbacks.** With no address, or while the pool is unreachable, mining uses Ingot's own puzzle and pays
+  exactly the same. Pages opened before the ticket existed keep working the same way. When Bitcoin moves to
+  a new block, the next accepted share tells the browser to fetch a fresh header.
+- **Limits.** Work is tied to one pool connection: if that connection drops, headers issued on it can no
+  longer be submitted (a challenge lives five minutes at most). A header has a 32-bit nonce, so shares on
+  Bitcoin headers are capped at 28 zero bits and very fast miners simply submit more of them.
+- **Check it.** `npm run bitcoin:check -- <bitcoin address> [pool host:port]` connects exactly as the server
+  does, mines on your machine until one hash reaches the pool's share difficulty (a few minutes at
+  difficulty 1) and reports whether the pool accepted it. Nothing is spent. `tests/ticket.test.ts` runs
+  the whole path against a pool inside the test, including finding a real historical block.
 
 `PLATFORM_TOKEN_MINT` is the platform coin's mint address. When it is set, the site shows the coin in the
 navigation bar and above the footer, with a copy button and links to pump.fun and Solscan; if the coin was

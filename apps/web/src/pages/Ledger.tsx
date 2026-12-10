@@ -30,6 +30,8 @@ function describe(e: LedgerEntry): { what: string; sub: string; tone?: 'gold' | 
       return { what: 'Release rejected by the guardian', sub: String(b.reason ?? ''), tone: 'red' };
     case 'release.paid':
       return { what: `Release paid in ${b.txs?.length ?? 0} transaction${b.txs?.length === 1 ? '' : 's'}`, sub: `${coin} · epoch ${b.epoch}${b.remaining ? ` · ${b.remaining} still to pay` : ''}`, tone: 'green' };
+    case 'bitcoin.block':
+      return { what: `Bitcoin block ${Number(b.height ?? 0).toLocaleString()} found by ${String(b.address ?? '').slice(0, 4)}…${String(b.address ?? '').slice(-4)}`, sub: `${coin} · epoch ${b.epoch} · ${b.hash ?? ''}${b.accepted ? '' : ' · the pool did not confirm it'}`, tone: 'gold' };
     default:
       return { what: e.kind, sub: coin };
   }

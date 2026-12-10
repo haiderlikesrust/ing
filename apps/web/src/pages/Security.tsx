@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { getMeta, type Meta } from '../api.ts';
+import { getMeta, type Bitcoin, type Meta } from '../api.ts';
+import { usePoll } from '../hooks.ts';
+import { prizeRule } from '../components/BitcoinTicket.tsx';
 
 const rows: [string, string, string, 'pq' | 'partial' | 'classical'][] = [
   ['Mining challenges', 'ML-DSA-65 (FIPS 204)', 'Your browser checks every challenge before hashing. A spoofed server cannot redirect your work.', 'pq'],
@@ -17,6 +19,10 @@ const rows: [string, string, string, 'pq' | 'partial' | 'classical'][] = [
 
 export function Security() {
   const [meta, setMeta] = useState<Meta | null>(null);
+  const { data: bitcoin } = usePoll<Bitcoin>('/api/bitcoin', 120_000);
+  const table: typeof rows = bitcoin?.enabled
+    ? [...rows, ['Bitcoin ticket', 'SHA-256d on real Bitcoin headers', `Shares are hashed over Bitcoin block headers from a solo mining pool. A block would pay one Bitcoin address held by Ingot, which then pays the prize by hand (${prizeRule(bitcoin.prize)}). That split is Ingot's promise, not something code enforces.`, 'classical']]
+    : rows;
   useEffect(() => {
     getMeta().then(setMeta);
   }, []);
@@ -35,7 +41,7 @@ export function Security() {
           <table style={{ minWidth: 680 }}>
             <thead><tr><th>Layer</th><th>Primitive</th><th>What it protects</th><th>Status</th></tr></thead>
             <tbody>
-              {rows.map(([layer, prim, what, s]) => (
+              {table.map(([layer, prim, what, s]) => (
                 <tr key={layer}>
                   <td style={{ fontWeight: 500 }}>{layer}</td>
                   <td className="mono" style={{ color: 'var(--accent)', fontSize: 12.5 }}>{prim}</td>

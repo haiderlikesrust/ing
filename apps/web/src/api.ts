@@ -22,6 +22,21 @@ export interface Meta {
   pq: { challenge: PqKey; ledger: PqKey; guardian: PqKey; vaultKem: { alg: string; fingerprint: string } };
 }
 
+/** The Bitcoin ticket, from /api/bitcoin. */
+export interface Bitcoin {
+  enabled: boolean;
+  connected: boolean;
+  height: number | null;
+  previousBlock: string | null;
+  needBits: number | null;
+  difficulty: number | null;
+  networkHashrate: number | null;
+  rewardBtc: number | null;
+  prize: { finder: number; miners: number; platform: number };
+  closest: { address: string; bits: number; hash: string; height: number; launchId: string; at: number }[];
+  blocksFound: number;
+}
+
 let metaPromise: Promise<Meta> | null = null;
 export const getMeta = () => (metaPromise ??= api<Meta>('/api/meta'));
 
