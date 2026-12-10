@@ -116,6 +116,17 @@ export function openDb(file: string) {
       at         INTEGER NOT NULL
     );
 
+    -- A copy of every sealed wallet key the keeper makes (vaults, gas wallet). Only the holder of the
+    -- vault ML-KEM secret can open one; the copy means losing the keeper's disk does not lose a vault.
+    CREATE TABLE IF NOT EXISTS sealed_keys (
+      address     TEXT PRIMARY KEY,
+      role        TEXT NOT NULL,            -- vault | gas
+      launch_id   TEXT,
+      sealed      TEXT NOT NULL,            -- JSON SealedBox
+      sealed_hash TEXT NOT NULL,
+      at          INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS keeper_nonces (
       nonce TEXT PRIMARY KEY,
       at    INTEGER NOT NULL

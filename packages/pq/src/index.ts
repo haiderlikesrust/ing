@@ -103,6 +103,10 @@ export function verify<T>(publicKey: Uint8Array, domain: string, signed: Signed<
 
 // ---------------------------------------------------------------- sealing (ML-KEM-1024 + AES-256-GCM)
 
+// Never change this string. Every sealed wallet key is encrypted under a key derived from it, so a
+// different value makes every existing vault, fee wallet and gas wallet impossible to open.
+const SEAL_KEY_DOMAIN = utf8ToBytes('INGOT/v1/seal-key');
+
 export interface SealedBox {
   kem: 'ML-KEM-1024';
   aead: 'AES-256-GCM';
@@ -119,7 +123,7 @@ export function generateKemKey(seed: Uint8Array = randomBytes(64)) {
 
 export function seal(recipientPublicKey: Uint8Array, plaintext: Uint8Array, aad: string): SealedBox {
   const { cipherText, sharedSecret } = ml_kem1024.encapsulate(recipientPublicKey);
-  const key = sha3_256(concatBytes(utf8ToBytes('INGOT/v1/seal-key'), sharedSecret));
+  const key = sha3_256(concatBytes(SEAL_KEY_DOMAIN, sharedSecret));
   const nonce = randomBytes(12);
   const box = gcm(key, nonce, utf8ToBytes(aad)).encrypt(plaintext);
   key.fill(0);
@@ -138,7 +142,7 @@ export function seal(recipientPublicKey: Uint8Array, plaintext: Uint8Array, aad:
 /** Caller must zero the returned bytes when done with them. */
 export function unseal(recipientSecretKey: Uint8Array, sealed: SealedBox): Uint8Array {
   const sharedSecret = ml_kem1024.decapsulate(b64.dec(sealed.ct), recipientSecretKey);
-  const key = sha3_256(concatBytes(utf8ToBytes('INGOT/v1/seal-key'), sharedSecret));
+  const key = sha3_256(concatBytes(SEAL_KEY_DOMAIN, sharedSecret));
   try {
     return gcm(key, b64.dec(sealed.nonce), utf8ToBytes(sealed.aad)).decrypt(b64.dec(sealed.box));
   } finally {

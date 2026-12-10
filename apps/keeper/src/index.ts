@@ -90,7 +90,7 @@ async function ensureVault(l: LaunchRow) {
     return rec;
   }
   writeVaults(l.id, { ...v, current: rec });
-  await api.post('/api/keeper/vault', { id: l.id, address: rec.address, balance: '0', sealedKeyHash: sealedHash });
+  await api.post('/api/keeper/vault', { id: l.id, address: rec.address, balance: '0', sealedKeyHash: sealedHash, sealed });
   log(`${l.id}: new vault ${rec.address} (sealed to ML-KEM-1024 ${pub.vaultKem.fingerprint})`);
   return rec;
 }
@@ -99,7 +99,7 @@ async function reportVault(l: LaunchRow) {
   const v = readVaults(l.id).current;
   if (!v || !l.mint || config.dryRun) return;
   const balance = await tokenBalance(new PublicKey(v.address), new PublicKey(l.mint));
-  await api.post('/api/keeper/vault', { id: l.id, address: v.address, balance: balance.toString(), sealedKeyHash: v.sealedHash });
+  await api.post('/api/keeper/vault', { id: l.id, address: v.address, balance: balance.toString(), sealedKeyHash: v.sealedHash, sealed: v.sealed });
 }
 
 // ------------------------------------------------------------------ 2. buyback
@@ -274,14 +274,17 @@ async function rotate(l: LaunchRow, pendingRelease: boolean) {
       if (config.dryRun) return;
       const rec = { address: nextAddr.toBase58(), sealed: next.sealed, sealedHash: next.sealedHash, createdAt: Date.now() };
       writeVaults(l.id, { current: rec, retired: [...v.retired, { ...old, retiredAt: Date.now(), sweepTx: tx }] });
-      await api.post('/api/keeper/vault', { id: l.id, address: rec.address, balance: balance.toString(), sealedKeyHash: rec.sealedHash, tx });
+      await api.post('/api/keeper/vault', { id: l.id, address: rec.address, balance: balance.toString(), sealedKeyHash: rec.sealedHash, sealed: rec.sealed, tx });
     }),
   );
 }
 
 // ------------------------------------------------------------------ loop
 
+let gasKept = false;
 async function cycle() {
+  // The server keeps a sealed copy of every wallet key, so the keeper's disk is not the only one.
+  if (!gasKept) await safe('gas wallet copy', async () => void (await api.post('/api/keeper/gas', gas), (gasKept = true)));
   const rows = await api.get<LaunchRow[]>('/api/keeper/launches');
   const launches = new Map(rows.map((r) => [r.id, r]));
   for (const l of rows.filter((r) => r.status === 'pending')) await safe(`confirm ${l.id}`, () => confirmLaunch(l));

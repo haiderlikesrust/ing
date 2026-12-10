@@ -1,7 +1,7 @@
 // Everything that touches the database: routes, mining, epochs, the ledger. index.ts loads this module
 // only once this process owns the database (coordinator.ts), so two versions never write at the same time.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { b64, bytesToHex, canonical, merkleVerify, randomBytes, sign, verify, type Signed } from '../../../packages/pq/src/index.ts';
+import { b64, bytesToHex, canonical, merkleVerify, randomBytes, sha3Hex, sign, verify, type Signed } from '../../../packages/pq/src/index.ts';
 import { config, loadOracleKeys, loadPublicKeys } from './config.ts';
 import { openDb } from './db.ts';
 import { createLedger, verifyChain } from './ledger.ts';
@@ -302,6 +302,16 @@ route('GET', /^\/api\/ledger\/verify$/, () => verifyChain(ledger.list(0, 1000), 
 
 // ---- keeper API (every request signed with the guardian's ML-DSA-87 key)
 
+const insertSealed = db.prepare('INSERT OR IGNORE INTO sealed_keys (address, role, launch_id, sealed, sealed_hash, at) VALUES (?, ?, ?, ?, ?, ?)');
+/** Keep the keeper's sealed copy of a wallet key. It must be sealed to the vault key, and is never replaced. */
+function keepSealed(role: 'vault' | 'gas', launchId: string | null, address: string, sealed: any) {
+  if (!sealed || sealed.kem !== 'ML-KEM-1024' || sealed.recipient !== pub.vaultKem.fingerprint || typeof sealed.ct !== 'string' || typeof sealed.box !== 'string')
+    throw new HttpError(400, 'Not a key sealed to the vault key');
+  const text = JSON.stringify(sealed);
+  if (text.length > 8192) throw new HttpError(400, 'Sealed key too large');
+  insertSealed.run(address, role, launchId, text, sha3Hex(text), Date.now());
+}
+
 route('GET', /^\/api\/keeper\/launches$/, () => q.allLaunches.all(), true);
 
 route('POST', /^\/api\/keeper\/confirm-launch$/, ({ body }) => {
@@ -321,6 +331,7 @@ route('POST', /^\/api\/keeper\/vault$/, ({ body }) => {
   if (!SOLANA_ADDRESS.test(String(b.address))) throw new HttpError(400, 'Bad vault address');
   const balance = BigInt(String(b.balance ?? '0')).toString();
   const rotated = l.vault_address !== b.address;
+  if (b.sealed) keepSealed('vault', l.id, String(b.address), b.sealed);
   db.prepare('UPDATE launches SET vault_address = ?, vault_balance = ?, vault_reported = ? WHERE id = ?').run(b.address, balance, Date.now(), l.id);
   if (rotated) {
     ledger.append('vault.rotated', {
@@ -333,6 +344,37 @@ route('POST', /^\/api\/keeper\/vault$/, ({ body }) => {
     });
   }
   return { ok: true, rotated };
+}, true);
+
+route('POST', /^\/api\/keeper\/gas$/, ({ body }) => {
+  const b = json(body);
+  if (!SOLANA_ADDRESS.test(String(b.address))) throw new HttpError(400, 'Bad gas wallet address');
+  keepSealed('gas', null, String(b.address), b.sealed);
+  return { ok: true };
+}, true);
+
+/** Every sealed wallet key Ingot has made, for scripts/recover.ts. The boxes open only with the vault key. */
+route('GET', /^\/api\/keeper\/recovery$/, () => {
+  const launches = q.allLaunches.all() as any[];
+  const byId = new Map(launches.map((l) => [l.id, l]));
+  const coin = (id: string | null) => {
+    const l = id ? byId.get(id) : null;
+    return l ? { launchId: l.id, symbol: l.symbol, name: l.name, mint: l.mint } : { launchId: null, symbol: null, name: null, mint: null };
+  };
+  const wallets = [
+    ...launches
+      .filter((l) => l.fee_wallet && l.fee_wallet_sealed)
+      .map((l) => ({ role: 'fee', address: l.fee_wallet, ...coin(l.id), current: true, at: l.created_at, sealed: JSON.parse(l.fee_wallet_sealed) })),
+    ...(db.prepare('SELECT * FROM sealed_keys ORDER BY at').all() as any[]).map((k) => ({
+      role: k.role,
+      address: k.address,
+      ...coin(k.launch_id),
+      current: k.role === 'gas' || byId.get(k.launch_id)?.vault_address === k.address,
+      at: k.at,
+      sealed: JSON.parse(k.sealed),
+    })),
+  ];
+  return { sealedTo: pub.vaultKem.fingerprint, quoteMint: config.quoteMint, wallets };
 }, true);
 
 route('POST', /^\/api\/keeper\/buyback$/, ({ body }) => {

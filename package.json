@@ -17,7 +17,8 @@
     "keeper": "node --env-file-if-exists=.env apps/keeper/src/index.ts",
     "test": "node --test tests/",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dokploy:env": "node --env-file-if-exists=.env scripts/dokploy-env.ts"
+    "dokploy:env": "node --env-file-if-exists=.env scripts/dokploy-env.ts",
+    "recover": "node --env-file-if-exists=.env scripts/recover.ts"
   },
   "dependencies": {
     "@noble/ciphers": "2.5.0",
