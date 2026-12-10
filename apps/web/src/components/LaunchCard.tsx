@@ -39,7 +39,7 @@ export function LaunchCard({ l }: { l: Launch }) {
         <CoinImage l={l} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="name">{l.name}</div>
-          <div className="sym">${l.symbol} / WBTC</div>
+          <div className="sym">${l.symbol} / {l.quote.symbol}</div>
         </div>
         <span className={`status ${l.status}`}>{l.status}</span>
       </div>

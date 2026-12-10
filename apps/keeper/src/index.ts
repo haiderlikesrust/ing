@@ -1,10 +1,11 @@
 // Ingot keeper: the only process that can move funds.
 //
 // Every cycle, for every launch:
-//   1. confirm   pending launches: is the coin on-chain with WBTC quote, 1% fee,
-//                and our sealed fee wallet as creator? Then mining opens.
-//   2. buyback   sweep + collect the WBTC creator fee, buy the coin with all of
-//                it, move the coins into the vault, log it on the ledger.
+//   1. confirm   pending launches: is the coin on-chain with the pair it was
+//                launched on (WBTC at 1%, or SOL at pump.fun's own rate) and
+//                our sealed fee wallet as creator? Then mining opens.
+//   2. buyback   sweep + collect the creator fee (WBTC or SOL), buy the coin
+//                with all of it, move the coins into the vault, log it.
 //   3. release   for each oracle-signed epoch release: recompute the SHA3 Merkle
 //                root from the allocations, check policy, co-sign (ML-DSA-87),
 //                then pay miners from the vault.
@@ -14,7 +15,7 @@
 
 import { readFileSync } from 'node:fs';
 import { PublicKey, type Keypair } from '@solana/web3.js';
-import { TOKEN_2022_PROGRAM_ID, getMint } from '@solana/spl-token';
+import { NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getMint } from '@solana/spl-token';
 import BN from 'bn.js';
 import {
   OnlinePumpSdk, PUMP_SDK, bondingCurvePda, canonicalPumpPoolPdaWithQuote, getBuyV3TokenAmountFromQuoteAmount, normalizeQuoteMint,
@@ -22,6 +23,7 @@ import {
 import { OnlinePumpAmmSdk, PUMP_AMM_SDK } from '@pump-fun/pump-sdk/swap';
 import { b64, canonical, merkleRoot, sign, verify, type SealedBox, type Signed } from '../../../packages/pq/src/index.ts';
 import { allocationLeaf, type ReleasePayload } from '../../server/src/epochs.ts';
+import { isSolMint, quoteOf } from '../../../packages/coin/src/quotes.ts';
 import { config } from './config.ts';
 import { createClient } from './client.ts';
 import { gasWallet, readVaults, unlock, writeVaults, type Custody } from './keys.ts';
@@ -32,7 +34,6 @@ const api = createClient(custody.guardian);
 const pub = JSON.parse(readFileSync(config.publicKeysPath, 'utf8'));
 const ledgerPk = b64.dec(pub.ledger.publicKey);
 const gas = gasWallet(custody);
-const quoteMint = new PublicKey(config.quoteMint);
 const pump = new OnlinePumpSdk(connection);
 const amm = new OnlinePumpAmmSdk(connection);
 
@@ -41,6 +42,8 @@ interface LaunchRow {
   mint: string | null;
   status: string;
   decimals: number;
+  quote_mint: string;
+  creator_fee_bps: number;
   fee_wallet: string | null;
   fee_wallet_sealed: string | null;
   vault_address: string | null;
@@ -48,6 +51,13 @@ interface LaunchRow {
 }
 
 const withGas = <T>(fn: (g: Keypair) => Promise<T>) => custody.withKey(gas.sealed, fn);
+
+/** The pair a launch was made on. Only the two pairs Ingot offers are ever handled. */
+function pairOf(l: LaunchRow) {
+  const sol = isSolMint(l.quote_mint);
+  if (!sol && l.quote_mint !== config.quoteMint) throw new Error(`${l.id}: unknown quote ${l.quote_mint}`);
+  return { sol, symbol: quoteOf(l.quote_mint).symbol, quoteMint: sol ? NATIVE_MINT : new PublicKey(config.quoteMint) };
+}
 
 // ------------------------------------------------------------------ 1. confirm
 
@@ -63,10 +73,13 @@ async function confirmLaunch(l: LaunchRow) {
     return;
   }
   const bc = PUMP_SDK.decodeBondingCurve(info);
+  const pair = pairOf(l);
+  // WBTC coins store the 1% we set. A SOL coin stores 0: pump.fun pays its own schedule rate.
+  const expectedFeeBps = pair.sol ? 0 : config.creatorFeeBps;
   const problems: string[] = [];
   if (!bc.creator.equals(new PublicKey(l.fee_wallet))) problems.push(`creator is ${bc.creator.toBase58()}, not our fee wallet`);
-  if (!normalizeQuoteMint(bc.quoteMint).equals(quoteMint)) problems.push(`quote is ${bc.quoteMint.toBase58()}, not WBTC`);
-  if (bc.creatorFeeBps.toNumber() !== config.creatorFeeBps) problems.push(`creator fee is ${bc.creatorFeeBps.toString()} bps`);
+  if (!normalizeQuoteMint(bc.quoteMint).equals(pair.quoteMint)) problems.push(`quote is ${bc.quoteMint.toBase58()}, not ${pair.symbol}`);
+  if (bc.creatorFeeBps.toNumber() !== expectedFeeBps) problems.push(`creator fee is ${bc.creatorFeeBps.toString()} bps, expected ${expectedFeeBps}`);
   if (bc.isHolderReward || bc.isCashbackCoin) problems.push('holder-reward / cashback coin');
   const { decimals } = await getMint(connection, mint, 'confirmed', TOKEN_2022_PROGRAM_ID);
   const ok = problems.length === 0;
@@ -107,7 +120,11 @@ async function reportVault(l: LaunchRow) {
 async function buyback(l: LaunchRow) {
   if (!l.mint || !l.fee_wallet_sealed) return;
   const mint = new PublicKey(l.mint);
-  const quoteTokenProgram = await pump.fetchQuoteTokenProgram(quoteMint);
+  const { sol, symbol, quoteMint } = pairOf(l);
+  const unit = sol ? 'lamports' : `${symbol} units`;
+  const quoteTokenProgram = sol ? TOKEN_PROGRAM_ID : await pump.fetchQuoteTokenProgram(quoteMint);
+  // On a SOL pair the fee wallet's SOL is both the fees and its own rent money. This much always stays.
+  const reserve = BigInt(config.feeWalletMinLamports);
   const sealed: SealedBox = JSON.parse(l.fee_wallet_sealed);
   const vault = await ensureVault(l);
 
@@ -116,6 +133,12 @@ async function buyback(l: LaunchRow) {
       if (fee.publicKey.toBase58() !== l.fee_wallet) throw new Error(`${l.id}: sealed fee wallet does not match`);
       const state = await pump.fetchBuyState(mint, fee.publicKey, TOKEN_2022_PROGRAM_ID, quoteMint);
       const bc = state.bondingCurve;
+
+      // On a SOL pair the gas wallet funds the reserve first, so no fee is ever spent on rent.
+      if (sol) {
+        const have = BigInt(await connection.getBalance(fee.publicKey));
+        if (have < reserve) await send([topUpIx(g.publicKey, fee.publicKey, Number(reserve - have))], g);
+      }
 
       // a) sweep fees still sitting on the curve/pool into the creator vault, then collect them
       const claim = [];
@@ -132,17 +155,21 @@ async function buyback(l: LaunchRow) {
         log(`${l.id}: fee claim skipped (${e.message})`);
       }
 
-      // b) spend every WBTC unit the fee wallet holds on the coin
-      const quoteIn = await tokenBalance(fee.publicKey, quoteMint, quoteTokenProgram);
-      if (quoteIn < config.minBuybackQuote) {
-        log(`${l.id}: ${quoteIn} WBTC units waiting, below MIN_BUYBACK_QUOTE`);
+      // b) spend everything the fee wallet collected on the coin: all its WBTC, or all its SOL above the reserve
+      const lamports = BigInt(await connection.getBalance(fee.publicKey));
+      const quoteIn = sol ? (lamports > reserve ? lamports - reserve : 0n) : await tokenBalance(fee.publicKey, quoteMint, quoteTokenProgram);
+      const min = sol ? config.minBuybackLamports : config.minBuybackQuote;
+      if (quoteIn < min) {
+        log(`${l.id}: ${quoteIn} ${unit} waiting, below the minimum buyback of ${min}`);
         return;
       }
-      const lamports = await connection.getBalance(fee.publicKey);
-      if (lamports < config.feeWalletMinLamports) await send([topUpIx(g.publicKey, fee.publicKey, config.feeWalletTopUpLamports)], g);
+      if (!sol && lamports < reserve) await send([topUpIx(g.publicKey, fee.publicKey, config.feeWalletTopUpLamports)], g);
 
       const before = await tokenBalance(fee.publicKey, mint);
-      const quoteAmount = new BN(quoteIn.toString());
+      // A pool buy with SOL wraps the amount plus the slippage allowance, so on a graduated SOL coin
+      // the buy is sized to keep that total within what was collected. The rest waits for the next round.
+      const spend = sol && bc.complete ? (quoteIn * 10_000n) / (10_000n + BigInt(Math.ceil(config.slippage * 100))) : quoteIn;
+      const quoteAmount = new BN(spend.toString());
       let buyIxs;
       let expected: bigint;
       if (!bc.complete) {
@@ -164,7 +191,7 @@ async function buyback(l: LaunchRow) {
       const buyTx = await send(buyIxs, g, [fee], 500_000);
       const after = config.dryRun ? before + expected : await tokenBalance(fee.publicKey, mint);
       const tokensOut = after - before;
-      log(`${l.id}: bought ${tokensOut} base units with ${quoteIn} WBTC units · ${buyTx}`);
+      log(`${l.id}: bought ${tokensOut} base units with ${spend} ${unit} · ${buyTx}`);
 
       // c) freeze them: fee wallet -> vault
       const all = config.dryRun ? tokensOut : await tokenBalance(fee.publicKey, mint);
@@ -172,7 +199,7 @@ async function buyback(l: LaunchRow) {
         const moveTx = await send(transferIxs({ gas: g.publicKey, mint, from: fee.publicKey, to: new PublicKey(vault.address), amount: all, decimals: l.decimals }), g, [fee]);
         log(`${l.id}: ${all} moved into vault ${vault.address} · ${moveTx}`);
       }
-      if (!config.dryRun) await api.post('/api/keeper/buyback', { id: l.id, quoteIn: quoteIn.toString(), tokensOut: tokensOut.toString(), tx: buyTx, feeClaimTx: claimTx });
+      if (!config.dryRun) await api.post('/api/keeper/buyback', { id: l.id, quoteIn: spend.toString(), tokensOut: tokensOut.toString(), tx: buyTx, feeClaimTx: claimTx });
     }),
   );
 }

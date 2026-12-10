@@ -14,13 +14,16 @@ export const config = {
   /** 1 = build and simulate every transaction, send nothing, change nothing on the server. */
   dryRun: env('DRY_RUN', '1') !== '0',
   intervalSeconds: Number(env('KEEPER_INTERVAL_SECONDS', '300')),
+  /** Smallest buyback on a WBTC pair, in WBTC base units (1000 = 0.00001 WBTC). */
   minBuybackQuote: BigInt(env('MIN_BUYBACK_QUOTE', '1000')!),
+  /** Smallest buyback on a SOL pair, in lamports (5000000 = 0.005 SOL). */
+  minBuybackLamports: BigInt(env('MIN_BUYBACK_LAMPORTS', '5000000')!),
   slippage: Number(env('BUYBACK_SLIPPAGE', '3')),
   /** Guardian refuses to co-sign any single release larger than this share of the vault. */
   maxReleaseBps: BigInt(env('MAX_RELEASE_BPS', '500')!),
   rotateHours: Number(env('VAULT_ROTATE_HOURS', '24')),
   priorityMicroLamports: Number(env('PRIORITY_MICROLAMPORTS', '50000')),
-  /** Fee wallets need a little SOL for token-account rent during buys. */
+  /** Fee wallets need a little SOL for token-account rent during buys. On a SOL pair this much is never spent on buybacks. */
   feeWalletMinLamports: Number(env('FEE_WALLET_MIN_LAMPORTS', '5000000')),
   feeWalletTopUpLamports: Number(env('FEE_WALLET_TOPUP_LAMPORTS', '10000000')),
   /** A launch whose create tx never lands is dropped after this long. */

@@ -4,10 +4,11 @@
 
 A mined-launch launchpad for pump.fun. Every coin:
 
-1. **Launches on pump.fun** through pump.fun's own `create_v2`, paired with **WBTC**
-   (`3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh`, a pump.fun custom quote) and a **1% creator fee**.
+1. **Launches on pump.fun** through pump.fun's own `create_v2`. The creator picks the pair:
+   **WBTC** (`3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh`, a pump.fun custom quote) with a fixed
+   **1% creator fee**, or **SOL** at pump.fun's own creator fee (0.30% when this was written).
    The pump.fun *creator* is a fresh Ingot fee wallet, not the person launching.
-2. **Fees buy back.** The keeper claims the WBTC creator fee and spends all of it on the coin.
+2. **Fees buy back.** The keeper claims the creator fee (WBTC or SOL) and spends all of it on the coin.
 3. **Stacked in the vault.** Bought coins go into a vault whose key is sealed with ML-KEM-1024. The vault rotates
    to a fresh address on a schedule, and every release needs two ML-DSA-87 signatures.
 4. **Mined out by hashing.** Browsers do SHA-256d proof-of-work. Every epoch, a slice of the vault (2% by
@@ -88,7 +89,8 @@ passphrase. **Lose them and the vault funds are gone.**
 
 1. The browser generates the mint keypair and calls `POST /api/launches/prepare`.
 2. The server makes a fee wallet, seals its key to the vault ML-KEM key, and returns an unsigned
-   `create_v2` (+ optional first buy) transaction: WBTC quote, `creatorFeeBps = 100`, creator = fee wallet.
+   `create_v2` transaction with creator = fee wallet: WBTC quote and `creatorFeeBps = 100`, or SOL with no
+   rate (plus an optional first buy, which only fits in the transaction on SOL).
 3. The browser signs with the mint key, and the launcher's wallet signs and sends.
 4. The keeper reads the bonding curve. Only if creator, quote and fee all match does the launch go live for mining.
 
@@ -99,6 +101,15 @@ handle are optional; both appear on the coin's page and in the metadata pump.fun
 
 `GET /api/launch-terms` reads pump.fun's live global state. When this was built, WBTC was listed through
 pump.fun's quote control and the maximum configurable creator fee was exactly 100 bps (1%).
+
+**Why SOL pairs are not 1%.** pump.fun only stores a creator fee chosen at launch for quotes admitted
+through its quote control, such as WBTC. On SOL it ignores the requested rate (the curve stores 0) and pays
+the creator its own schedule rate from `FeeConfig.feeTiers`: 30 bps when this was written, and pump.fun
+can change it. The site shows each pair's real rate, read live. The keeper accepts a SOL coin only if its
+curve is SOL-quoted with a stored fee of 0 and our fee wallet as creator, keeps `FEE_WALLET_MIN_LAMPORTS`
+in each SOL fee wallet for rent, and spends every lamport above that on buybacks. `PAIRS=wbtc` turns SOL
+pairs off. `node scripts/simulate-launch.ts <address> sol|wbtc [first buy]` simulates either launch on
+mainnet and checks the resulting curve; nothing is sent.
 
 ## Tunables (`.env`)
 

@@ -76,7 +76,7 @@ export function App() {
               <Logo size={22} />
               {BRAND.toLowerCase()}
             </div>
-            <p>Mined launches on pump.fun, paired with WBTC. No presale, no dev allocation, no program of our own.</p>
+            <p>Mined launches on pump.fun, paired with SOL or WBTC. No presale, no dev allocation, no program of our own.</p>
           </div>
           <div>
             <nav aria-label="Footer">

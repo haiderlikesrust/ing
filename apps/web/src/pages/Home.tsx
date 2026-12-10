@@ -19,7 +19,7 @@ export function Home() {
           <em>Mined by work.</em>
         </h1>
         <p className="lede">
-          Every coin's 1% creator fee buys it back into a vault sealed with post-quantum crypto. The only way coins
+          Every coin's creator fee buys it back into a vault sealed with post-quantum crypto. The only way coins
           leave is SHA-256 work done in your browser.
         </p>
         <div className="cta">
@@ -51,7 +51,7 @@ export function Home() {
             <Link to="/launch" className="panel card lcard new">
               <div className="plus" aria-hidden="true">+</div>
               <b>{launches.length ? 'Launch your own' : 'Launch the first coin'}</b>
-              <span>Paired with WBTC on pump.fun. One transaction, no presale.</span>
+              <span>Paired with SOL or WBTC on pump.fun. One transaction, no presale.</span>
             </Link>
           </div>
         )}
@@ -60,8 +60,8 @@ export function Home() {
       <section>
         <div className="section-title"><h2>How it works</h2><span className="kicker">No presale. No dev allocation.</span></div>
         <div className="panel flush cells c4 flow">
-          <div><div className="n">01</div><h4>Launch on pump.fun</h4><p>pump.fun's own program creates the coin, paired with WBTC. A sealed fee wallet is the creator, not the dev.</p></div>
-          <div><div className="n">02</div><h4>Fees buy it back</h4><p>Every trade pays a 1% creator fee in WBTC. The keeper claims it and buys the coin on the open market.</p></div>
+          <div><div className="n">01</div><h4>Launch on pump.fun</h4><p>pump.fun's own program creates the coin, paired with SOL or WBTC. A sealed fee wallet is the creator, not the dev.</p></div>
+          <div><div className="n">02</div><h4>Fees buy it back</h4><p>Every trade pays a creator fee: 1% on WBTC pairs, pump.fun's own rate on SOL pairs. The keeper claims it and buys the coin on the open market.</p></div>
           <div><div className="n">03</div><h4>Stacked in the vault</h4><p>Bought coins sit in a vault whose key is sealed with ML-KEM-1024. Releases need two ML-DSA-87 signatures.</p></div>
           <div><div className="n">04</div><h4>Mined out by hashing</h4><p>Your browser does SHA-256d work, like Bitcoin. Each epoch, a slice of the vault is paid out by share of work.</p></div>
         </div>

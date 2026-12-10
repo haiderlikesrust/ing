@@ -4,17 +4,28 @@ import { connectWallet, findWallet, savedAddress } from '../wallet.ts';
 import { Link, navigate } from '../router.tsx';
 import { b64 } from '../../../../packages/pq/src/index.ts';
 import { normalizeTwitter, normalizeWebsite } from '../../../../packages/coin/src/links.ts';
+import { feePercent, type PairKey } from '../../../../packages/coin/src/quotes.ts';
 import { prepareCoinImage, type PreparedImage } from '../image.ts';
 import { CoinLinks } from '../components/LaunchCard.tsx';
 
-interface Terms {
-  quoteMint: string;
-  quoteDecimals: number;
-  quoteSource: string;
+interface PairTerms {
+  key: PairKey;
+  symbol: string;
+  mint: string;
+  decimals: number;
   creatorFeeBps: number;
-  creatorFeeAllowed: boolean;
-  maxCreatorFeeBps: number;
+  feeSetBy: 'ingot' | 'pump';
+  feeVaries: boolean;
+  allowed: boolean;
+  firstBuy: boolean;
+  source: string;
 }
+interface Terms { pairs: PairTerms[] }
+
+const PAIR_NOTE: Record<PairKey, string> = {
+  sol: 'What most traders already hold. pump.fun sets the fee.',
+  wbtc: 'Buybacks are paid for in bitcoin. The fee is fixed at launch.',
+};
 
 function toBaseUnits(v: string, decimals: number): string {
   const s = v.trim();
@@ -27,6 +38,7 @@ function toBaseUnits(v: string, decimals: number): string {
 export function Create() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [terms, setTerms] = useState<Terms | null>(null);
+  const [pairKey, setPairKey] = useState<PairKey | null>(null);
   const [termsErr, setTermsErr] = useState<string | null>(null);
   const [wallet, setWallet] = useState(findWallet()?.publicKey?.toBase58() ?? '');
   const [f, setF] = useState({ name: '', symbol: '', description: '', website: '', twitter: '', initialBuy: '' });
@@ -37,12 +49,16 @@ export function Create() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [done, setDone] = useState<{ id: string; sig: string } | null>(null);
+  const [done, setDone] = useState<{ id: string; sig: string; pair: PairTerms } | null>(null);
 
   useEffect(() => {
     getMeta().then(setMeta);
     api<Terms>('/api/launch-terms').then(setTerms).catch((e) => setTermsErr(e.message));
   }, []);
+
+  // The chosen pair, or the first one pump.fun accepts right now.
+  const pair = terms ? (terms.pairs.find((p) => p.key === pairKey) ?? terms.pairs.find((p) => p.allowed) ?? terms.pairs[0]) : null;
+  const fee = pair ? feePercent(pair.creatorFeeBps) : '';
 
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
 
@@ -68,13 +84,13 @@ export function Create() {
   async function launch() {
     setErr(null);
     try {
-      if (!terms) throw new Error('pump.fun terms not loaded yet');
-      if (!terms.creatorFeeAllowed) throw new Error('pump.fun is not accepting the 1% creator fee on WBTC right now.');
+      if (!pair) throw new Error('pump.fun terms not loaded yet');
+      if (!pair.allowed) throw new Error(`pump.fun is not accepting ${pair.symbol} launches with a creator fee right now.`);
       const w = findWallet();
       if (!w) throw new Error('Connect a Solana wallet (Phantom, Solflare or Backpack) to pay for the launch.');
       const user = wallet || (await connectWallet());
       setWallet(user);
-      const initialBuy = toBaseUnits(f.initialBuy, terms.quoteDecimals);
+      const initialBuy = pair.firstBuy ? toBaseUnits(f.initialBuy, pair.decimals) : '0';
 
       setBusy('Preparing transaction…');
       const { Keypair, Transaction } = await import('@solana/web3.js');
@@ -88,6 +104,7 @@ export function Create() {
         image: image ? { type: image.type, data: image.data } : undefined,
         website: links.website,
         twitter: links.twitter,
+        pair: pair.key,
         initialBuy,
       });
 
@@ -96,7 +113,7 @@ export function Create() {
       tx.partialSign(mint);
       const { signature } = await w.signAndSendTransaction(tx);
       await api(`/api/launches/${prep.id}/submitted`, { signature });
-      setDone({ id: prep.id, sig: signature });
+      setDone({ id: prep.id, sig: signature, pair });
     } catch (e: any) {
       setErr(e?.message ?? String(e));
     } finally {
@@ -105,9 +122,9 @@ export function Create() {
   }
 
   const walletFound = !!findWallet();
-  const blocker = !terms
+  const blocker = !pair
     ? termsErr ? "pump.fun's launch terms couldn't be read. Reload to try again." : 'Reading launch terms from pump.fun…'
-    : !terms.creatorFeeAllowed ? 'pump.fun is not accepting the 1% creator fee on WBTC right now.'
+    : !pair.allowed ? `pump.fun is not accepting ${pair.symbol} launches with a creator fee right now.${terms!.pairs.some((p) => p.allowed) ? ' Pick the other pair.' : ''}`
     : !f.name ? 'Give the coin a name.'
     : f.symbol.length < 2 ? 'Give it a ticker of at least 2 characters.'
     : links.websiteErr ? links.websiteErr
@@ -122,7 +139,7 @@ export function Create() {
           <span className="eyebrow">Sent to pump.fun</span>
           <h1 className="page-title">Your coin is launching</h1>
           <p className="lede">
-            The keeper now checks it on-chain: WBTC quote, 1% fee to the sealed fee wallet. Mining opens once it does.
+            The keeper now checks it on-chain: paired with {done.pair.symbol}, creator fee to the sealed fee wallet. Mining opens once it does.
           </p>
           <div className="row-flex" style={{ justifyContent: 'center', marginTop: 28 }}>
             <button className="btn primary lg" onClick={() => navigate(`/l/${done.id}`)}>Go to the launch page</button>
@@ -138,14 +155,34 @@ export function Create() {
         <span className="eyebrow">New launch</span>
         <h1 className="page-title">Launch a mined coin</h1>
         <p className="lede">
-          pump.fun's own program creates your coin, paired with WBTC. A fresh fee wallet is the creator instead of you,
-          so the 1% creator fee can only go to buybacks and then to miners.
+          pump.fun's own program creates your coin, paired with SOL or WBTC. A fresh fee wallet is the creator instead of you,
+          so the creator fee can only go to buybacks and then to miners.
         </p>
       </div>
 
       <div className="create">
         <div className="panel">
           {meta?.demo && <div className="notice" style={{ marginBottom: 22 }}>Demo mode: this still builds a real mainnet transaction. Only sign it if you mean to launch.</div>}
+
+<div className="form-section">Pair</div>
+          <div className="pairs" role="radiogroup" aria-label="Pair">
+            {terms
+              ? terms.pairs.map((p) => (
+                  <button
+                    key={p.key} type="button" role="radio" aria-checked={pair?.key === p.key} disabled={!p.allowed}
+                    className={'pair' + (pair?.key === p.key ? ' on' : '')} onClick={() => setPairKey(p.key)}
+                  >
+                    <span className="top"><b>{p.symbol}</b><em>{p.allowed ? `${feePercent(p.creatorFeeBps)} fee to buybacks` : 'not available right now'}</em></span>
+                    <span className="note">{PAIR_NOTE[p.key]}</span>
+                  </button>
+                ))
+              : <div className="hint" style={{ margin: 0 }}>{termsErr ? "Couldn't read the pairs from pump.fun." : 'Reading pairs from pump.fun…'}</div>}
+          </div>
+          <div className="hint" style={{ marginBottom: 18 }}>
+            {pair?.feeSetBy === 'pump'
+              ? `On SOL pairs pump.fun sets the creator fee itself: ${fee} today${pair.feeVaries ? ', changing with the coin\'s market cap' : ''}. pump.fun can change it later. All of it goes to buybacks.`
+              : pair ? `On WBTC pairs the creator fee is fixed at ${fee} when the coin is created and can't be changed. All of it goes to buybacks.` : ''}
+          </div>
 
           <div className="form-section">The coin</div>
           <div className="grid g2" style={{ gap: 14 }}>
@@ -200,11 +237,17 @@ export function Create() {
           </div>
 
           <div className="form-section">Your first buy</div>
-          <div className="field">
-            <label htmlFor="c-buy">Amount in WBTC (optional)</label>
-            <input id="c-buy" inputMode="decimal" value={f.initialBuy} onChange={set('initialBuy')} placeholder="0.0005" />
-            <div className="hint">Spent from your wallet's WBTC in the same transaction that creates the coin. Leave empty to skip.</div>
-          </div>
+          {pair && !pair.firstBuy ? (
+            <div className="notice info" style={{ marginBottom: 18 }}>
+              A {pair.symbol} launch has no room for a buy in the same transaction. Launch first, then buy on pump.fun like everyone else.
+            </div>
+          ) : (
+            <div className="field">
+              <label htmlFor="c-buy">Amount in {pair?.symbol ?? 'SOL'} (optional)</label>
+              <input id="c-buy" inputMode="decimal" value={f.initialBuy} onChange={set('initialBuy')} placeholder="0.5" />
+              <div className="hint">Spent from your wallet's {pair?.symbol ?? 'SOL'} in the same transaction that creates the coin. Leave empty to skip.</div>
+            </div>
+          )}
 
           <div className="form-section">Paying wallet</div>
           <div className={'wallet-row' + (wallet ? ' on' : '')} style={{ marginBottom: 20 }}>
@@ -229,25 +272,25 @@ export function Create() {
               <img className="coin" src={image?.preview ?? '/coin.svg'} alt="" />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="name">{f.name || 'Your coin'}</div>
-                <div className="sym">${f.symbol || 'TICKER'} / WBTC</div>
+                <div className="sym">${f.symbol || 'TICKER'} / {pair?.symbol ?? '…'}</div>
               </div>
               <span className="status pending">not launched</span>
             </div>
             {f.description && <p className="preview-desc">{f.description}</p>}
             <CoinLinks website={links.website} twitter={links.twitter} />
             {termsErr && <div className="notice bad" style={{ marginBottom: 10 }}>Couldn't read pump.fun: {termsErr}</div>}
-            <div className="kv"><span className="k">Quote asset</span><span className="v mono">WBTC {terms ? '· ' + terms.quoteMint.slice(0, 4) + '…' + terms.quoteMint.slice(-4) : ''}</span></div>
-            <div className="kv"><span className="k">Creator fee</span><span className="v">{terms ? <>{terms.creatorFeeBps / 100}% <span className={terms.creatorFeeAllowed ? 'ok' : 'bad'}>{terms.creatorFeeAllowed ? '· accepted by pump.fun' : '· not accepted right now'}</span></> : '…'}</span></div>
+            <div className="kv"><span className="k">Paired with</span><span className="v mono">{pair ? (pair.key === 'sol' ? 'SOL' : `${pair.symbol} · ${pair.mint.slice(0, 4)}…${pair.mint.slice(-4)}`) : '…'}</span></div>
+            <div className="kv"><span className="k">Creator fee</span><span className="v">{pair ? <>{fee} <span className={pair.allowed ? 'ok' : 'bad'}>{!pair.allowed ? '· not accepted right now' : pair.feeSetBy === 'pump' ? '· set by pump.fun' : '· fixed at launch'}</span></> : '…'}</span></div>
             <div className="kv"><span className="k">Fee goes to</span><span className="v">buybacks, then miners</span></div>
             <div className="kv"><span className="k">Dev allocation</span><span className="v">none</span></div>
             <div className="kv"><span className="k">Our own program</span><span className="v">none, only pump.fun's</span></div>
-            <div className="hint">Terms are read live from pump.fun{terms ? ` (${terms.quoteSource})` : ''}.</div>
+            <div className="hint">Terms are read live from pump.fun.</div>
           </div>
           <div className="panel">
             <h3>What happens next</h3>
             <ol className="next">
               <li><b>You sign one transaction</b>pump.fun creates the coin and makes your first buy, if you set one.</li>
-              <li><b>The keeper confirms it</b>It checks the quote asset, the fee and the creator on-chain. This takes a few minutes.</li>
+              <li><b>The keeper confirms it</b>It checks the pair, the fee and the creator on-chain. This takes a few minutes.</li>
               <li><b>Mining opens</b>Fees start buying the coin back, and anyone can mine it from the vault.</li>
             </ol>
           </div>

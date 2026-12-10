@@ -33,7 +33,12 @@ export interface Launch {
   /** X (Twitter) handle without the @ */
   twitter: string;
   quoteMint: string;
+  /** The asset the coin is paired with on pump.fun. */
+  quote: { key: 'wbtc' | 'sol'; mint: string; symbol: string; decimals: number };
+  /** The creator fee that feeds buybacks. On a SOL pair this is pump.fun's own current rate. */
   creatorFeeBps: number;
+  /** 'ingot': fixed at launch. 'pump': set by pump.fun, which can change it. */
+  feeSetBy: 'ingot' | 'pump';
   decimals: number;
   status: 'pending' | 'live' | 'paused';
   epoch: number;

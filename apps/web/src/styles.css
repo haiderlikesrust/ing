@@ -440,6 +440,21 @@ footer .foot-key { font: 12px var(--mono); color: var(--muted); margin-top: 10px
 .upload .acts { display: flex; gap: 8px; }
 .btn.ghost { background: transparent; color: var(--text-2); border-color: var(--line-2); }
 .btn.ghost:hover { background: var(--surface-2); color: var(--text); }
+.pairs { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.pair {
+  display: flex; flex-direction: column; gap: 5px; text-align: left; padding: 13px 15px; cursor: pointer;
+  border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--bg); color: var(--text-2);
+  font: inherit; transition: border-color 0.15s, background 0.15s;
+}
+.pair:hover:not(:disabled) { background: var(--surface-2); }
+.pair:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pair.on { border-color: rgba(226, 196, 141, 0.6); background: var(--accent-soft); }
+.pair:disabled { opacity: 0.5; cursor: not-allowed; }
+.pair .top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pair .top b { color: var(--text); font-size: 15.5px; font-weight: 600; }
+.pair .top em { font-style: normal; font-size: 12.5px; color: var(--text-2); }
+.pair.on .top em { color: var(--accent); }
+.pair .note { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
 .hint.bad { color: var(--bad); }
 input[aria-invalid='true'] { border-color: rgba(230, 156, 156, 0.5); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }

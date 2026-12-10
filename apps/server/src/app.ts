@@ -8,7 +8,8 @@ import { createLedger, verifyChain } from './ledger.ts';
 import { createMining, MiningError } from './mining.ts';
 import { allocationLeaf, createEpochs, type ReleasePayload } from './epochs.ts';
 import { createKeeperAuth } from './keeperAuth.ts';
-import { launchTerms, prepareLaunch } from './pump.ts';
+import { launchTerms, prepareLaunch, pumpState, solCreatorFeeBps } from './pump.ts';
+import { feePercent, quoteOf, type PairKey } from '../../../packages/coin/src/quotes.ts';
 import { createImages, MAX_IMAGE_BYTES, parseImage } from './images.ts';
 import { normalizeTwitter, normalizeWebsite, twitterUrl } from '../../../packages/coin/src/links.ts';
 
@@ -125,8 +126,16 @@ const q = {
   allocsFor: db.prepare('SELECT address, amount, leaf_index, paid_tx FROM allocations WHERE launch_id = ? AND epoch = ? ORDER BY leaf_index'),
 };
 
+/** A coin's pair and the creator fee that feeds its buybacks. On SOL the rate is pump.fun's, read live. */
+function pairView(l: any) {
+  const quote = quoteOf(l.quote_mint);
+  const feeSetBy = quote.key === 'sol' ? ('pump' as const) : ('ingot' as const);
+  return { quote, feeSetBy, creatorFeeBps: feeSetBy === 'pump' ? (solCreatorFeeBps() ?? l.creator_fee_bps) : l.creator_fee_bps };
+}
+
 function launchView(l: any) {
   const now = Date.now();
+  const pair = pairView(l);
   const ew = q.epochWork.get(l.id, l.epoch) as { miners: number; units: number };
   const recent = (q.recentWork.get(l.id, l.epoch, now - 60_000) as { units: number }).units;
   const bt = q.buybackTotals.get(l.id) as { n: number; quote_in: number; tokens_out: number };
@@ -139,8 +148,10 @@ function launchView(l: any) {
     imageUrl: l.image_url,
     website: l.website,
     twitter: l.twitter,
-    quoteMint: l.quote_mint,
-    creatorFeeBps: l.creator_fee_bps,
+    quoteMint: pair.quote.mint,
+    quote: pair.quote,
+    creatorFeeBps: pair.creatorFeeBps,
+    feeSetBy: pair.feeSetBy,
     decimals: l.decimals,
     status: l.status,
     epoch: l.epoch,
@@ -236,12 +247,16 @@ route('POST', /^\/api\/launches\/prepare$/, async ({ req, body }) => {
   } catch (e: any) {
     throw new HttpError(400, e.message);
   }
+  const pair: PairKey = b.pair === 'sol' ? 'sol' : 'wbtc';
+  if (!config.pairs.includes(pair)) throw new HttpError(400, `${pair.toUpperCase()} pairs are not offered here`);
   const initialBuy = String(b.initialBuy ?? '0');
   if (!/^\d{1,18}$/.test(initialBuy)) throw new HttpError(400, 'Initial buy must be a whole number of base units');
 
+  if (pair === 'wbtc' && initialBuy !== '0') throw new HttpError(400, 'A WBTC launch has no room for a first buy in the same transaction. Launch first, then buy on pump.fun.');
+
   let prepared;
   try {
-    prepared = await prepareLaunch({ mint, user, name, symbol, initialBuy });
+    prepared = await prepareLaunch({ mint, user, name, symbol, pair, initialBuy });
   } catch (e: any) {
     throw new HttpError(503, e.message);
   }
@@ -250,13 +265,13 @@ route('POST', /^\/api\/launches\/prepare$/, async ({ req, body }) => {
   const imageUrl = image ? images.save(image) : '';
   q.insertLaunch.run(
     id, mint, name, symbol, String(b.description ?? '').slice(0, 280), imageUrl,
-    config.quoteMint, config.creatorFeeBps, 6, 'pending', config.epochSeconds, config.emissionBps, now, now,
+    prepared.quoteMint, prepared.creatorFeeBps, 6, 'pending', config.epochSeconds, config.emissionBps, now, now,
   );
   db.prepare('UPDATE launches SET fee_wallet = ?, fee_wallet_sealed = ?, launcher = ?, website = ?, twitter = ? WHERE id = ?').run(
     prepared.feeWallet, prepared.feeWalletSealed, user, website, twitter, id,
   );
   ledger.append('launch.prepared', {
-    id, mint, name, symbol, launcher: user, quoteMint: config.quoteMint, creatorFeeBps: config.creatorFeeBps,
+    id, mint, name, symbol, launcher: user, quoteMint: prepared.quoteMint, creatorFeeBps: prepared.creatorFeeBps, feeSetBy: prepared.feeSetBy,
     feeWallet: prepared.feeWallet, feeWalletSealedTo: pub.vaultKem.fingerprint, feeWalletSealedHash: prepared.feeWalletSealedHash,
   });
   return { id, transaction: prepared.transaction, feeWallet: prepared.feeWallet, uri: prepared.uri };
@@ -290,12 +305,14 @@ route('POST', /^\/api\/launches\/([\w-]+)\/submitted$/, ({ params, body }) => {
 route('GET', /^\/api\/metadata\/([1-9A-HJ-NP-Za-km-z]{32,44})\.json$/, ({ params, res }) => {
   const l = q.launchByMint.get(params[0]) as any;
   if (!l) throw new HttpError(404, 'Unknown mint');
+  const pair = pairView(l);
+  const fee = pair.feeSetBy === 'ingot' ? `its ${feePercent(pair.creatorFeeBps)} creator fee` : 'its creator fee';
   res.setHeader('cache-control', 'public, max-age=300');
   res.setHeader('access-control-allow-origin', '*');
   return {
     name: l.name,
     symbol: l.symbol,
-    description: `${l.description}${l.description ? '\n\n' : ''}Mined launch on Ingot: 1% creator fee buys back into a post-quantum sealed vault. Earn it by hashing in your browser — ${config.publicUrl}/l/${l.id}`,
+    description: `${l.description}${l.description ? '\n\n' : ''}Mined launch on Ingot, paired with ${pair.quote.symbol}: ${fee} buys the coin back into a post-quantum sealed vault. Earn it by hashing in your browser — ${config.publicUrl}/l/${l.id}`,
     image: !l.image_url ? `${config.publicUrl}/coin.svg` : l.image_url.startsWith('/') ? config.publicUrl + l.image_url : l.image_url,
     showName: true,
     createdOn: config.publicUrl,
@@ -365,7 +382,10 @@ route('POST', /^\/api\/keeper\/confirm-launch$/, ({ body }) => {
   if (!l) throw new HttpError(404, 'Unknown launch');
   const status = b.ok ? 'live' : 'paused';
   db.prepare('UPDATE launches SET status = ?, decimals = ?, epoch_started = ? WHERE id = ?').run(status, Number(b.decimals ?? 6), Date.now(), l.id);
-  ledger.append(b.ok ? 'launch.live' : 'launch.rejected', { id: l.id, mint: l.mint, reason: b.reason ?? null, creator: b.creator ?? null, quoteMint: b.quoteMint ?? null });
+  ledger.append(b.ok ? 'launch.live' : 'launch.rejected', {
+    id: l.id, mint: l.mint, name: l.name, symbol: l.symbol, quoteMint: l.quote_mint, creatorFeeBps: pairView(l).creatorFeeBps, feeSetBy: pairView(l).feeSetBy,
+    reason: b.reason ?? null, creator: b.creator ?? null, quoteMintOnChain: b.quoteMint ?? null,
+  });
   return { ok: true, status };
 }, true);
 
@@ -490,10 +510,15 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
 }
 
 let timer: ReturnType<typeof setInterval> | undefined;
+let pumpTimer: ReturnType<typeof setInterval> | undefined;
 
 /** Called once, right after this process takes over the database. */
 export function start() {
   if (config.demo) seedDemo();
+  // Keep pump.fun's current SOL creator fee on hand, so coin pages show the real rate without waiting.
+  const readPump = () => pumpState().catch((e) => console.warn(`[pump] could not read pump.fun state: ${e.message}`));
+  readPump();
+  pumpTimer = setInterval(readPump, 600_000);
   timer = setInterval(() => {
     try {
       epochs.tick();
@@ -510,6 +535,7 @@ export function start() {
 /** Stops background work and closes the database, so the next version can take it over. */
 export function stop() {
   clearInterval(timer);
+  clearInterval(pumpTimer);
   db.close();
 }
 

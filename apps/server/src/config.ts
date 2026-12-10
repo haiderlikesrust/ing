@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { b64, type SigningKey } from '../../../packages/pq/src/index.ts';
+import type { PairKey } from '../../../packages/coin/src/quotes.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
 const env = (k: string, d?: string) => process.env[k] ?? d;
@@ -17,6 +18,13 @@ function platformToken(): { mint: string; symbol: string } | null {
   return { mint, symbol };
 }
 
+/** Which pairs creators may pick, in the order the form shows them. PAIRS=wbtc turns SOL off. */
+function pairs(): PairKey[] {
+  const wanted = env('PAIRS', 'sol,wbtc')!.toLowerCase().split(',').map((s) => s.trim());
+  const known = wanted.filter((p): p is PairKey => p === 'sol' || p === 'wbtc');
+  return known.length ? [...new Set(known)] : ['wbtc'];
+}
+
 export const config = {
   root,
   port: Number(env('PORT', '8787')),
@@ -30,8 +38,9 @@ export const config = {
   /** Wrapped BTC (Portal) on Solana — the quote asset every launch is paired against. */
   quoteMint: env('QUOTE_MINT', '3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh')!,
   quoteSymbol: 'WBTC',
+  pairs: pairs(),
   platformToken: platformToken(),
-  /** 1% creator fee on every trade, routed to buybacks. */
+  /** 1% creator fee on every trade of a WBTC-paired coin, routed to buybacks. SOL pairs get pump.fun's own rate. */
   creatorFeeBps: Number(env('CREATOR_FEE_BPS', '100')),
   epochSeconds: Number(env('EPOCH_SECONDS', '3600')),
   emissionBps: Number(env('EMISSION_BPS', '200')), // 2% of free vault balance per epoch

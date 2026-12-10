@@ -6,6 +6,7 @@ import { CoinImage, CoinLinks } from '../components/LaunchCard.tsx';
 import { Miner, type MinerStats } from '../mining/miner.ts';
 import { connectWallet, isAddress, savedAddress, saveAddress } from '../wallet.ts';
 import { Link } from '../router.tsx';
+import { feePercent } from '../../../../packages/coin/src/quotes.ts';
 
 export function LaunchPage({ id }: { id: string }) {
   const { data: l, error } = usePoll<LaunchDetail>(`/api/launches/${id}`, 4000);
@@ -14,13 +15,14 @@ export function LaunchPage({ id }: { id: string }) {
   if (!l) return <div className="wrap"><section><div className="panel empty">Loading…</div></section></div>;
 
   const emission = (BigInt(l.vault.balance) * BigInt(l.emissionBps)) / 10_000n;
+  const quoteShown = l.quote.key === 'sol' ? 4 : 6; // decimals shown for buyback amounts
   return (
     <div className="wrap">
       <section>
         <div className="row-flex" style={{ gap: 18, marginBottom: 22 }}>
           <CoinImage l={l} lg />
           <div style={{ flex: 1, minWidth: 240 }}>
-            <div className="kicker">${l.symbol} · paired with WBTC · {l.creatorFeeBps / 100}% fee to buybacks</div>
+            <div className="kicker">${l.symbol} · paired with {l.quote.symbol} · {feePercent(l.creatorFeeBps)} fee to buybacks</div>
             <h1 className="page-title">{l.name}</h1>
             <div className="muted">{l.description}</div>
             <CoinLinks website={l.website} twitter={l.twitter} />
@@ -44,7 +46,7 @@ export function LaunchPage({ id }: { id: string }) {
       ) : (
         <div className="notice">
           {l.status === 'pending'
-            ? 'This launch is waiting for the keeper to confirm the coin on-chain (WBTC quote, 1% fee to the sealed fee wallet). Mining opens right after.'
+            ? `This launch is waiting for the keeper to confirm the coin on-chain (paired with ${l.quote.symbol}, creator fee to the sealed fee wallet). Mining opens right after.`
             : 'Mining is paused for this launch.'}
         </div>
       )}
@@ -74,7 +76,7 @@ export function LaunchPage({ id }: { id: string }) {
             <div className="kv"><span className="k">Address</span><span className="v mono">{l.vault.address ? <a href={solscan('account', l.vault.address)} target="_blank" rel="noreferrer">{short(l.vault.address, 6)}</a> : 'not funded yet'}</span></div>
             <div className="kv"><span className="k">Key protection</span><span className="v">ML-KEM-1024 + AES-256-GCM</span></div>
             <div className="kv"><span className="k">Releases need</span><span className="v">2-of-2 ML-DSA-87 (oracle + guardian)</span></div>
-            <div className="kv"><span className="k">Buybacks</span><span className="v mono">{l.buybacks.count} · {tokens(l.buybacks.quoteIn, 8, 6)} WBTC in</span></div>
+            <div className="kv"><span className="k">Buybacks</span><span className="v mono">{l.buybacks.count} · {tokens(l.buybacks.quoteIn, l.quote.decimals, quoteShown)} {l.quote.symbol} in</span></div>
             <div className="kv"><span className="k">Mined out so far</span><span className="v mono">{tokens(l.distributed, l.decimals)} {l.symbol}</span></div>
             <div className="kv"><span className="k">Last vault report</span><span className="v">{l.vault.reportedAt ? ago(l.vault.reportedAt) : '—'}</span></div>
             {l.mint && <div className="kv"><span className="k">Mint</span><span className="v mono"><a href={solscan('token', l.mint)} target="_blank" rel="noreferrer">{short(l.mint, 6)}</a></span></div>}
@@ -106,12 +108,12 @@ export function LaunchPage({ id }: { id: string }) {
             <h3>Recent buybacks</h3>
             {l.recentBuybacks.length === 0 ? <div className="muted">No buybacks yet. They start once trading fees accrue.</div> : (
               <table>
-                <thead><tr><th>When</th><th className="r">WBTC in</th><th className="r">{l.symbol} out</th><th>Tx</th></tr></thead>
+                <thead><tr><th>When</th><th className="r">{l.quote.symbol} in</th><th className="r">{l.symbol} out</th><th>Tx</th></tr></thead>
                 <tbody>
                   {l.recentBuybacks.map((b, i) => (
                     <tr key={i}>
                       <td className="muted">{ago(b.at)}</td>
-                      <td className="r mono">{tokens(b.quote_in, 8, 6)}</td>
+                      <td className="r mono">{tokens(b.quote_in, l.quote.decimals, quoteShown)}</td>
                       <td className="r mono">{tokens(b.tokens_out, l.decimals)}</td>
                       <td className="mono">{b.tx === 'demo' ? <span className="muted">demo</span> : <a href={solscan('tx', b.tx)} target="_blank" rel="noreferrer">{short(b.tx)}</a>}</td>
                     </tr>

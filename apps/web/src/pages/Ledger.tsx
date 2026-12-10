@@ -3,6 +3,7 @@ import { api, getMeta, type Meta } from '../api.ts';
 import { verifyChain, type LedgerEntry } from '../../../server/src/ledger.ts';
 import { b64 } from '../../../../packages/pq/src/index.ts';
 import { ago, short, tokens } from '../format.ts';
+import { feePercent, quoteOf } from '../../../../packages/coin/src/quotes.ts';
 
 type Filter = 'all' | 'launch' | 'buyback' | 'epoch' | 'release';
 const FILTERS: [Filter, string][] = [['all', 'All'], ['launch', 'Launches'], ['buyback', 'Buybacks'], ['epoch', 'Epochs'], ['release', 'Releases']];
@@ -14,9 +15,9 @@ function describe(e: LedgerEntry): { what: string; sub: string; tone?: 'gold' | 
   const coin = b.launchId ?? b.id ?? '';
   switch (e.kind) {
     case 'launch.live':
-      return { what: `${b.name ?? coin} went live`, sub: `$${b.symbol ?? '?'} · paired with WBTC · ${(b.creatorFeeBps ?? 100) / 100}% fee`, tone: 'green' };
+      return { what: `${b.name ?? coin} went live`, sub: `$${b.symbol ?? '?'} · paired with ${quoteOf(b.quoteMint).symbol} · ${feePercent(b.creatorFeeBps ?? 100)} fee`, tone: 'green' };
     case 'buyback':
-      return { what: `Bought back ${tokens(b.tokensOut ?? 0)} for ${tokens(b.quoteIn ?? 0, 8, 6)} WBTC`, sub: coin, tone: 'gold' };
+      return { what: `Bought back ${tokens(b.tokensOut ?? 0)} for ${tokens(b.quoteIn ?? 0, quoteOf(b.quoteMint).decimals, quoteOf(b.quoteMint).key === 'sol' ? 4 : 6)} ${quoteOf(b.quoteMint).symbol}`, sub: coin, tone: 'gold' };
     case 'epoch':
       return b.miners
         ? { what: `Epoch ${b.epoch} closed: ${tokens(b.reward ?? 0)} to ${b.recipients} miner${b.recipients === 1 ? '' : 's'}`, sub: coin }
