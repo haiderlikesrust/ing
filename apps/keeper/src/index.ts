@@ -372,7 +372,7 @@ async function ensureLookupTable() {
       const first = batches.shift() ?? [];
       const tx = await send([createIx, AddressLookupTableProgram.extendLookupTable({ lookupTable: created, authority: g.publicKey, payer: g.publicKey, addresses: first.map((a) => new PublicKey(a)) })], g);
       table = created;
-      log(`lookup table ${created.toBase58()} created with ${first.length} accounts (${tx})`);
+      if (!config.dryRun) log(`lookup table ${created.toBase58()} created with ${first.length} accounts (${tx})`);
       // write it down and tell the server at once: if a later step fails, the next round finishes this table instead of making another
       if (!config.dryRun) {
         writeFileSync(tableFile, JSON.stringify({ address: created.toBase58() }));
