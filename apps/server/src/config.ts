@@ -79,6 +79,11 @@ export const config = {
   /** Address lookup tables that shorten the launch transaction enough for create + a WBTC first buy to fit. */
   lookupTables: env('LOOKUP_TABLES', 'EE4aX7ixSRDsLkqHafgV6NqDXRXuojVH1FQQUTEeADRS,FfPLBDxBmXsjBpWTs5xCYuM1nPHeqJELvhX378yc6bHV')!.split(',').map((s) => s.trim()).filter(Boolean),
   bitcoin: bitcoin(),
+  /**
+   * Launches left out of the public list and the site's totals, by id or mint. They keep working:
+   * their page still opens by its link, and buybacks, mining and payouts carry on.
+   */
+  hiddenLaunches: new Set(env('HIDDEN_LAUNCHES', 'ingot-pxpa,ingot-andk')!.split(',').map((s) => s.trim()).filter(Boolean)),
   demo: env('DEMO', '0') === '1',
   trustProxy: env('TRUST_PROXY', '0') === '1',
 };

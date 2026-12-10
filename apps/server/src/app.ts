@@ -227,8 +227,11 @@ route('GET', /^\/api\/meta$/, () => ({
   },
 }));
 
+/** The launches the site lists: everything that exists on-chain, minus those hidden by HIDDEN_LAUNCHES. */
+const listedLaunches = () => (q.launches.all() as any[]).filter((l) => !config.hiddenLaunches.has(l.id) && !config.hiddenLaunches.has(l.mint));
+
 route('GET', /^\/api\/stats$/, () => {
-  const ls = (q.launches.all() as any[]).map(launchView);
+  const ls = listedLaunches().map(launchView);
   return {
     launches: ls.length,
     live: ls.filter((l) => l.status === 'live').length,
@@ -238,7 +241,7 @@ route('GET', /^\/api\/stats$/, () => {
   };
 });
 
-route('GET', /^\/api\/launches$/, () => (q.launches.all() as any[]).map(launchView));
+route('GET', /^\/api\/launches$/, () => listedLaunches().map(launchView));
 
 route('GET', /^\/api\/launches\/([\w-]+)$/, ({ params }) => {
   const l = q.launch.get(params[0]);
