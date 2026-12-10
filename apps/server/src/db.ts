@@ -127,12 +127,30 @@ export function openDb(file: string) {
       at          INTEGER NOT NULL
     );
 
+    -- coin pictures uploaded at launch; id is the first 32 hex characters of SHA3-256(bytes)
+    CREATE TABLE IF NOT EXISTS images (
+      id    TEXT PRIMARY KEY,
+      mime  TEXT NOT NULL,
+      ext   TEXT NOT NULL,
+      bytes BLOB NOT NULL,
+      size  INTEGER NOT NULL,
+      at    INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS keeper_nonces (
       nonce TEXT PRIMARY KEY,
       at    INTEGER NOT NULL
     );
   `);
+  // Columns added after the first release. Older code ignores them, so a rollback still works.
+  addColumn(db, 'launches', 'website', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'launches', 'twitter', "TEXT NOT NULL DEFAULT ''"); // handle without the @
   return db;
+}
+
+function addColumn(db: DatabaseSync, table: string, column: string, definition: string) {
+  const has = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+  if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
 export type Db = ReturnType<typeof openDb>;

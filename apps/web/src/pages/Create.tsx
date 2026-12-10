@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, getMeta, type Meta } from '../api.ts';
 import { connectWallet, findWallet, savedAddress } from '../wallet.ts';
 import { Link, navigate } from '../router.tsx';
 import { b64 } from '../../../../packages/pq/src/index.ts';
+import { normalizeTwitter, normalizeWebsite } from '../../../../packages/coin/src/links.ts';
+import { prepareCoinImage, type PreparedImage } from '../image.ts';
+import { CoinLinks } from '../components/LaunchCard.tsx';
 
 interface Terms {
   quoteMint: string;
@@ -26,7 +29,12 @@ export function Create() {
   const [terms, setTerms] = useState<Terms | null>(null);
   const [termsErr, setTermsErr] = useState<string | null>(null);
   const [wallet, setWallet] = useState(findWallet()?.publicKey?.toBase58() ?? '');
-  const [f, setF] = useState({ name: '', symbol: '', description: '', imageUrl: '', initialBuy: '' });
+  const [f, setF] = useState({ name: '', symbol: '', description: '', website: '', twitter: '', initialBuy: '' });
+  const [image, setImage] = useState<PreparedImage | null>(null);
+  const [imageErr, setImageErr] = useState<string | null>(null);
+  const [imageBusy, setImageBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<{ id: string; sig: string } | null>(null);
@@ -37,6 +45,25 @@ export function Create() {
   }, []);
 
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
+
+  async function pickImage(file: File | undefined) {
+    if (!file) return;
+    setImageErr(null);
+    setImageBusy(true);
+    try {
+      setImage(await prepareCoinImage(file));
+    } catch (e: any) {
+      setImageErr(e?.message ?? String(e));
+    } finally {
+      setImageBusy(false);
+      if (fileInput.current) fileInput.current.value = '';
+    }
+  }
+
+  // Cleaned links, or the reason a field is not acceptable. The server checks them again.
+  const links = { website: '', twitter: '', websiteErr: null as string | null, twitterErr: null as string | null };
+  try { links.website = normalizeWebsite(f.website); } catch (e: any) { links.websiteErr = e.message; }
+  try { links.twitter = normalizeTwitter(f.twitter); } catch (e: any) { links.twitterErr = e.message; }
 
   async function launch() {
     setErr(null);
@@ -58,7 +85,9 @@ export function Create() {
         name: f.name,
         symbol: f.symbol,
         description: f.description,
-        imageUrl: f.imageUrl,
+        image: image ? { type: image.type, data: image.data } : undefined,
+        website: links.website,
+        twitter: links.twitter,
         initialBuy,
       });
 
@@ -81,6 +110,9 @@ export function Create() {
     : !terms.creatorFeeAllowed ? 'pump.fun is not accepting the 1% creator fee on WBTC right now.'
     : !f.name ? 'Give the coin a name.'
     : f.symbol.length < 2 ? 'Give it a ticker of at least 2 characters.'
+    : links.websiteErr ? links.websiteErr
+    : links.twitterErr ? links.twitterErr
+    : imageBusy ? 'Preparing the image…'
     : null;
 
   if (done)
@@ -126,9 +158,45 @@ export function Create() {
             <div className="hint" style={{ textAlign: 'right' }}>{f.description.length} / 280</div>
           </div>
           <div className="field">
-            <label htmlFor="c-img">Image link</label>
-            <input id="c-img" value={f.imageUrl} onChange={set('imageUrl')} placeholder="https://example.com/logo.png" />
-            <div className="hint">A square PNG or JPG on https. An IPFS gateway link works. Leave empty for the default coin.</div>
+            <label htmlFor="c-img">Image</label>
+            <div
+              className={'upload' + (dragging ? ' over' : '') + (image ? ' has' : '')}
+              onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => { e.preventDefault(); setDragging(false); pickImage(e.dataTransfer.files[0]); }}
+            >
+              <img className="thumb" src={image?.preview ?? '/coin.svg'} alt="" />
+              <div className="what">
+                <b>{imageBusy ? 'Preparing…' : image ? 'Image ready' : 'Upload an image'}</b>
+                <span>
+                  {image
+                    ? `${image.side} × ${image.side} px · ${Math.max(1, Math.round(image.bytes / 1024))} KB · stored on Ingot`
+                    : 'Drop a picture here or choose a file. PNG, JPG, WebP or GIF, up to 10 MB.'}
+                </span>
+              </div>
+              <div className="acts">
+                <button type="button" className="btn sm" onClick={() => fileInput.current?.click()} disabled={imageBusy}>{image ? 'Replace' : 'Choose file'}</button>
+                {image && <button type="button" className="btn sm ghost" onClick={() => { setImage(null); setImageErr(null); }}>Remove</button>}
+              </div>
+              <input ref={fileInput} id="c-img" className="sr-only" type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => pickImage(e.target.files?.[0])} />
+            </div>
+            {imageErr
+              ? <div className="hint bad" role="alert">{imageErr}</div>
+              : <div className="hint">Cropped to a square and saved on Ingot, so the picture can't disappear later. Leave empty for the default coin.</div>}
+          </div>
+
+          <div className="form-section">Links (optional)</div>
+          <div className="grid g2" style={{ gap: 14 }}>
+            <div className="field">
+              <label htmlFor="c-web">Website</label>
+              <input id="c-web" inputMode="url" maxLength={200} value={f.website} onChange={set('website')} placeholder="https://example.com" aria-invalid={!!links.websiteErr} />
+              {links.websiteErr && <div className="hint bad" role="alert">{links.websiteErr}</div>}
+            </div>
+            <div className="field">
+              <label htmlFor="c-x">X (Twitter)</label>
+              <input id="c-x" maxLength={80} value={f.twitter} onChange={set('twitter')} placeholder="@handle or profile link" aria-invalid={!!links.twitterErr} />
+              {links.twitterErr && <div className="hint bad" role="alert">{links.twitterErr}</div>}
+            </div>
           </div>
 
           <div className="form-section">Your first buy</div>
@@ -158,7 +226,7 @@ export function Create() {
           <div className="panel">
             <h3>Preview</h3>
             <div className="card-head">
-              <img className="coin" src={f.imageUrl || '/coin.svg'} alt="" onError={(e) => ((e.target as HTMLImageElement).src = '/coin.svg')} />
+              <img className="coin" src={image?.preview ?? '/coin.svg'} alt="" />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="name">{f.name || 'Your coin'}</div>
                 <div className="sym">${f.symbol || 'TICKER'} / WBTC</div>
@@ -166,6 +234,7 @@ export function Create() {
               <span className="status pending">not launched</span>
             </div>
             {f.description && <p className="preview-desc">{f.description}</p>}
+            <CoinLinks website={links.website} twitter={links.twitter} />
             {termsErr && <div className="notice bad" style={{ marginBottom: 10 }}>Couldn't read pump.fun: {termsErr}</div>}
             <div className="kv"><span className="k">Quote asset</span><span className="v mono">WBTC {terms ? '· ' + terms.quoteMint.slice(0, 4) + '…' + terms.quoteMint.slice(-4) : ''}</span></div>
             <div className="kv"><span className="k">Creator fee</span><span className="v">{terms ? <>{terms.creatorFeeBps / 100}% <span className={terms.creatorFeeAllowed ? 'ok' : 'bad'}>{terms.creatorFeeAllowed ? '· accepted by pump.fun' : '· not accepted right now'}</span></> : '…'}</span></div>

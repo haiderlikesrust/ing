@@ -29,6 +29,9 @@ export interface Launch {
   symbol: string;
   description: string;
   imageUrl: string;
+  website: string;
+  /** X (Twitter) handle without the @ */
+  twitter: string;
   quoteMint: string;
   creatorFeeBps: number;
   decimals: number;

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LaunchDetail } from '../api.ts';
 import { usePoll, useNow } from '../hooks.ts';
 import { ago, countdown, hashrate, short, solscan, tokens, work } from '../format.ts';
-import { CoinImage } from '../components/LaunchCard.tsx';
+import { CoinImage, CoinLinks } from '../components/LaunchCard.tsx';
 import { Miner, type MinerStats } from '../mining/miner.ts';
 import { connectWallet, isAddress, savedAddress, saveAddress } from '../wallet.ts';
 import { Link } from '../router.tsx';
@@ -23,6 +23,7 @@ export function LaunchPage({ id }: { id: string }) {
             <div className="kicker">${l.symbol} · paired with WBTC · {l.creatorFeeBps / 100}% fee to buybacks</div>
             <h1 className="page-title">{l.name}</h1>
             <div className="muted">{l.description}</div>
+            <CoinLinks website={l.website} twitter={l.twitter} />
           </div>
           <div className="row-flex">
             <span className={`status ${l.status}`}>{l.status}</span>

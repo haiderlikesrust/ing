@@ -9,6 +9,8 @@ import { createMining, MiningError } from './mining.ts';
 import { allocationLeaf, createEpochs, type ReleasePayload } from './epochs.ts';
 import { createKeeperAuth } from './keeperAuth.ts';
 import { launchTerms, prepareLaunch } from './pump.ts';
+import { createImages, MAX_IMAGE_BYTES, parseImage } from './images.ts';
+import { normalizeTwitter, normalizeWebsite, twitterUrl } from '../../../packages/coin/src/links.ts';
 
 const keys = loadOracleKeys();
 const pub = loadPublicKeys();
@@ -18,6 +20,7 @@ const ledger = createLedger(db, keys.ledger);
 const mining = createMining(db, keys.challenge);
 const epochs = createEpochs(db, keys.ledger, ledger);
 const keeperOk = createKeeperAuth(db, guardianPk);
+const images = createImages(db);
 
 // ------------------------------------------------------------------ helpers
 
@@ -29,7 +32,22 @@ class HttpError extends Error {
   }
 }
 
+/** A handler returns this to answer with a file instead of JSON. */
+class Binary {
+  bytes: Uint8Array;
+  headers: Record<string, string>;
+  constructor(bytes: Uint8Array, headers: Record<string, string>) {
+    this.bytes = bytes;
+    this.headers = headers;
+  }
+}
+
 function send(res: ServerResponse, status: number, body: unknown) {
+  if (body instanceof Binary) {
+    res.writeHead(status, { ...body.headers, 'content-length': String(body.bytes.length) });
+    res.end(body.bytes);
+    return;
+  }
   const text = JSON.stringify(body, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(text);
@@ -119,6 +137,8 @@ function launchView(l: any) {
     symbol: l.symbol,
     description: l.description,
     imageUrl: l.image_url,
+    website: l.website,
+    twitter: l.twitter,
     quoteMint: l.quote_mint,
     creatorFeeBps: l.creator_fee_bps,
     decimals: l.decimals,
@@ -144,8 +164,8 @@ function launchView(l: any) {
 // ------------------------------------------------------------------ routes
 
 type Handler = (ctx: { req: IncomingMessage; res: ServerResponse; params: string[]; url: URL; body: string }) => unknown;
-const routes: { method: string; pattern: RegExp; keeper?: boolean; handler: Handler }[] = [];
-const route = (method: string, pattern: RegExp, handler: Handler, keeper = false) => routes.push({ method, pattern, handler, keeper });
+const routes: { method: string; pattern: RegExp; keeper?: boolean; maxBody?: number; handler: Handler }[] = [];
+const route = (method: string, pattern: RegExp, handler: Handler, keeper = false, maxBody?: number) => routes.push({ method, pattern, handler, keeper, maxBody });
 
 route('GET', /^\/api\/meta$/, () => ({
   brand: 'Ingot',
@@ -207,8 +227,15 @@ route('POST', /^\/api\/launches\/prepare$/, async ({ req, body }) => {
   const name = String(b.name ?? '').trim().slice(0, 32);
   const symbol = String(b.symbol ?? '').trim().toUpperCase().slice(0, 10);
   if (!name || !/^[A-Z0-9]{2,10}$/.test(symbol)) throw new HttpError(400, 'Name and a 2–10 character ticker are required');
-  const imageUrl = String(b.imageUrl ?? '').trim();
-  if (imageUrl && !/^https:\/\/[^\s"'<>]{4,300}$/.test(imageUrl)) throw new HttpError(400, 'Image must be an https:// URL');
+  // The picture is uploaded with the launch and kept in our database; links to other hosts are not accepted.
+  let image, website, twitter;
+  try {
+    image = b.image ? parseImage(b.image) : null;
+    website = normalizeWebsite(b.website);
+    twitter = normalizeTwitter(b.twitter);
+  } catch (e: any) {
+    throw new HttpError(400, e.message);
+  }
   const initialBuy = String(b.initialBuy ?? '0');
   if (!/^\d{1,18}$/.test(initialBuy)) throw new HttpError(400, 'Initial buy must be a whole number of base units');
 
@@ -220,18 +247,32 @@ route('POST', /^\/api\/launches\/prepare$/, async ({ req, body }) => {
   }
   const id = symbol.toLowerCase() + '-' + mint.slice(0, 4).toLowerCase();
   const now = Date.now();
+  const imageUrl = image ? images.save(image) : '';
   q.insertLaunch.run(
     id, mint, name, symbol, String(b.description ?? '').slice(0, 280), imageUrl,
     config.quoteMint, config.creatorFeeBps, 6, 'pending', config.epochSeconds, config.emissionBps, now, now,
   );
-  db.prepare('UPDATE launches SET fee_wallet = ?, fee_wallet_sealed = ?, launcher = ? WHERE id = ?').run(
-    prepared.feeWallet, prepared.feeWalletSealed, user, id,
+  db.prepare('UPDATE launches SET fee_wallet = ?, fee_wallet_sealed = ?, launcher = ?, website = ?, twitter = ? WHERE id = ?').run(
+    prepared.feeWallet, prepared.feeWalletSealed, user, website, twitter, id,
   );
   ledger.append('launch.prepared', {
     id, mint, name, symbol, launcher: user, quoteMint: config.quoteMint, creatorFeeBps: config.creatorFeeBps,
     feeWallet: prepared.feeWallet, feeWalletSealedTo: pub.vaultKem.fingerprint, feeWalletSealedHash: prepared.feeWalletSealedHash,
   });
   return { id, transaction: prepared.transaction, feeWallet: prepared.feeWallet, uri: prepared.uri };
+}, false, Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 16 * 1024);
+
+/** A coin picture, served from the database. The address contains the hash of the bytes, so it never changes. */
+route('GET', /^\/api\/images\/([0-9a-f]{32})\.(png|jpg)$/, ({ params }) => {
+  const image = images.load(params[0], params[1]);
+  if (!image) throw new HttpError(404, 'Unknown image');
+  return new Binary(image.bytes, {
+    'content-type': image.mime,
+    'cache-control': 'public, max-age=31536000, immutable',
+    'access-control-allow-origin': '*',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'none'",
+  });
 });
 
 /** Step 2: the browser reports the signature it sent. The keeper flips the
@@ -255,10 +296,12 @@ route('GET', /^\/api\/metadata\/([1-9A-HJ-NP-Za-km-z]{32,44})\.json$/, ({ params
     name: l.name,
     symbol: l.symbol,
     description: `${l.description}${l.description ? '\n\n' : ''}Mined launch on Ingot: 1% creator fee buys back into a post-quantum sealed vault. Earn it by hashing in your browser — ${config.publicUrl}/l/${l.id}`,
-    image: l.image_url || `${config.publicUrl}/coin.svg`,
+    image: !l.image_url ? `${config.publicUrl}/coin.svg` : l.image_url.startsWith('/') ? config.publicUrl + l.image_url : l.image_url,
     showName: true,
     createdOn: config.publicUrl,
-    website: `${config.publicUrl}/l/${l.id}`,
+    // The creator's own site if they gave one; the description above always links back to the mining page.
+    website: l.website || `${config.publicUrl}/l/${l.id}`,
+    ...(l.twitter ? { twitter: twitterUrl(l.twitter) } : {}),
   };
 });
 
@@ -434,7 +477,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, url: 
   try {
     const match = routes.find((r) => r.method === req.method && r.pattern.test(url.pathname));
     if (!match) throw new HttpError(404, 'Not found');
-    const body = req.method === 'GET' ? '' : await readBody(req);
+    const body = req.method === 'GET' ? '' : await readBody(req, match.maxBody);
     if (match.keeper && !keeperOk(req.method!, url.pathname, body, req.headers['x-ingot-auth'] as string | undefined))
       throw new HttpError(401, 'Keeper signature required');
     const params = url.pathname.match(match.pattern)!.slice(1);

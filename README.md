@@ -92,6 +92,11 @@ passphrase. **Lose them and the vault funds are gone.**
 3. The browser signs with the mint key, and the launcher's wallet signs and sends.
 4. The keeper reads the bonding curve. Only if creator, quote and fee all match does the launch go live for mining.
 
+The coin's picture is uploaded with the launch. The browser crops it to a square of at most 512 px; the server
+checks it is a real PNG or JPEG under 400 KB and keeps it in the database (`images` table), served at
+`/api/images/<hash>.png`. Links to pictures on other hosts are not accepted. A website and an X (Twitter)
+handle are optional; both appear on the coin's page and in the metadata pump.fun reads.
+
 `GET /api/launch-terms` reads pump.fun's live global state. When this was built, WBTC was listed through
 pump.fun's quote control and the maximum configurable creator fee was exactly 100 bps (1%).
 
