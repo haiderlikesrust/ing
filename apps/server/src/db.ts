@@ -100,6 +100,12 @@ export function openDb(file: string) {
       at        INTEGER NOT NULL
     );
 
+    -- Small facts the server keeps between restarts, such as the address of our own lookup table.
+    CREATE TABLE IF NOT EXISTS settings (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS releases (
       id         TEXT PRIMARY KEY,
       launch_id  TEXT NOT NULL,

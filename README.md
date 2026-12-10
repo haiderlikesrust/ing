@@ -80,7 +80,8 @@ It can **create** fee wallets but can never **spend** from them, because it neve
 
 - Copy `secrets/guardian.json`, `secrets/vault-kem.json` and `config/public-keys.json`. Set `VAULT_PASSPHRASE`,
   `SERVER_URL` and `RPC_URL`.
-- `npm run keeper -- --once` first. It prints the gas wallet address; fund it with a little SOL for network fees.
+- `npm run keeper -- --once` first. It prints the gas wallet address; fund it with a little SOL for network fees
+  (about 0.012 SOL of it goes once into our own lookup table, see "First buy").
 - `DRY_RUN=1` (the default) simulates every transaction and writes nothing. Read the logs, then set `DRY_RUN=0`.
 
 Keep `secrets/` out of git (it's in `.gitignore`) and back up `secrets/vault-kem.json`, `secrets/vaults/` and the
@@ -103,9 +104,22 @@ handle are optional; both appear on the coin's page and in the metadata pump.fun
 **First buy.** The launcher's own buy is in the same transaction that creates the coin, so nobody can buy
 ahead of it. On SOL that is a classic transaction. On WBTC, create plus buy is about 1,550 bytes, over the
 1,232-byte limit, so the server builds a versioned transaction that names the shared accounts through an
-address lookup table (about 1,100 bytes). The tables are public ones kept by others (`LOOKUP_TABLES`, two
-by default); they are read from the chain, their contents can only grow, and if none is left a WBTC first
-buy is simply not offered. A WBTC first buy can be paid two ways:
+address lookup table (about 1,030 bytes with our own table).
+
+**Our own lookup table.** The server works out which accounts every WBTC launch names (pump.fun's state,
+the WBTC mint, the token programs and pump.fun's two sets of fee accounts: 46 today) by building many
+made-up launches and keeping what repeats. The keeper asks for that list each round
+(`GET /api/keeper/lookup-table`), and when no table of ours holds all of it, its gas wallet creates one or
+adds what is missing, then tells the server where it is. It costs about 0.012 SOL of rent once, in three
+transactions; after that nothing is sent unless pump.fun changes its accounts, in which case the keeper
+adds the new ones by itself. The gas wallet stays the table's authority for that reason. The server
+checks a table is on-chain before it accepts it, remembers it across restarts, and shows it as
+`lookupTable` in `GET /api/launch-terms`. With `DRY_RUN=1` the keeper only simulates creating it.
+Until our table exists, and as a fallback if it ever falls short, launches use two public tables kept by
+others (`LOOKUP_TABLES`); a table's contents can only grow, so a transaction built from one is exactly
+what it shows, and with no usable table at all a WBTC first buy is simply not offered.
+
+A WBTC first buy can be paid two ways:
 
 - **In WBTC** the launcher already holds.
 - **In SOL**, swapped through Jupiter first. `POST /api/swap/prepare` asks Jupiter's `/swap/v2/build` for a

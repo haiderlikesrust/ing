@@ -16,8 +16,9 @@
 //
 // DRY_RUN=1 (the default) simulates every transaction and changes nothing.
 
-import { readFileSync } from 'node:fs';
-import { PublicKey, type Keypair } from '@solana/web3.js';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { AddressLookupTableProgram, PublicKey, type Keypair } from '@solana/web3.js';
 import { NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getMint } from '@solana/spl-token';
 import BN from 'bn.js';
 import {
@@ -27,6 +28,7 @@ import { OnlinePumpAmmSdk, PUMP_AMM_SDK } from '@pump-fun/pump-sdk/swap';
 import { b64, canonical, merkleRoot, sign, verify, type SealedBox, type Signed } from '../../../packages/pq/src/index.ts';
 import { allocationLeaf, type ReleasePayload } from '../../server/src/epochs.ts';
 import { isSolMint, quoteOf } from '../../../packages/coin/src/quotes.ts';
+import { planTable, tableRentLamports } from '../../../packages/coin/src/lookup.ts';
 import { config } from './config.ts';
 import { createClient } from './client.ts';
 import { gasWallet, readVaults, unlock, writeVaults, type Custody } from './keys.ts';
@@ -316,12 +318,96 @@ async function rotate(l: LaunchRow, pendingRelease: boolean) {
   );
 }
 
+// ------------------------------------------------------------------ our own lookup table
+
+const tableFile = resolve(config.secretsDir, 'lookup-table.json');
+let tableNoted = '';
+const noteOnce = (text: string) => {
+  if (tableNoted !== text) log(text);
+  tableNoted = text;
+};
+
+/**
+ * Keeps Ingot's own address lookup table holding every account the server says a launch names, so a
+ * launch with a WBTC first buy fits in one transaction without leaning on tables other people run.
+ * The gas wallet pays the rent (under 0.01 SOL, once) and is the table's authority, so the table can
+ * be extended when pump.fun changes its accounts. Nothing is sent when the table is already complete.
+ */
+async function ensureLookupTable() {
+  const { address, wanted } = await api.get<{ address: string | null; wanted: string[] }>('/api/keeper/lookup-table');
+  if (wanted.length === 0) return;
+  const gasKey = new PublicKey(gas.address);
+
+  // A table this keeper made is also written down here, so one the server never heard of is not made twice.
+  const remembered = existsSync(tableFile) ? String(JSON.parse(readFileSync(tableFile, 'utf8')).address) : null;
+  const known = address ?? remembered;
+  let table = known ? new PublicKey(known) : null;
+  let have: string[] | null = null;
+  let canExtend = true;
+  if (table) {
+    const onChain = (await connection.getAddressLookupTable(table)).value;
+    if (onChain && onChain.isActive()) {
+      have = onChain.state.addresses.map((a) => a.toBase58());
+      canExtend = onChain.state.authority?.equals(gasKey) ?? false;
+    }
+  }
+  if (have && known !== address && !config.dryRun) await registerTable(known!);
+  const plan = planTable(wanted, have, canExtend);
+  if (!plan.create && plan.batches.length === 0) return noteOnce(`lookup table ${known} holds all ${wanted.length} launch accounts`);
+
+  const adding = plan.batches.flat().length;
+  const need = (plan.create ? tableRentLamports(adding) : 32 * 6960 * adding) + 200_000 * plan.batches.length;
+  const balance = await connection.getBalance(gasKey);
+  if (balance < need) {
+    return noteOnce(`lookup table: the gas wallet needs ${(need / 1e9).toFixed(4)} SOL to ${plan.create ? 'create our own table' : `add ${adding} accounts`} (it has ${(balance / 1e9).toFixed(4)}). Until then launches use the public tables.`);
+  }
+  if (config.dryRun && tableNoted.startsWith('[dry-run] lookup table')) return; // simulated once already
+
+  await withGas(async (g) => {
+    const batches = [...plan.batches];
+    if (plan.create) {
+      // the table's address comes from its authority and a recent slot, so it is known before it exists
+      const recentSlot = await connection.getSlot('finalized');
+      const [createIx, created] = AddressLookupTableProgram.createLookupTable({ authority: g.publicKey, payer: g.publicKey, recentSlot });
+      const first = batches.shift() ?? [];
+      const tx = await send([createIx, AddressLookupTableProgram.extendLookupTable({ lookupTable: created, authority: g.publicKey, payer: g.publicKey, addresses: first.map((a) => new PublicKey(a)) })], g);
+      table = created;
+      log(`lookup table ${created.toBase58()} created with ${first.length} accounts (${tx})`);
+      // write it down and tell the server at once: if a later step fails, the next round finishes this table instead of making another
+      if (!config.dryRun) {
+        writeFileSync(tableFile, JSON.stringify({ address: created.toBase58() }));
+        await registerTable(created.toBase58());
+      }
+      // in a dry run the table does not exist, so adding more to it cannot be simulated
+      if (config.dryRun) return;
+    }
+    for (const batch of batches) {
+      const tx = await send([AddressLookupTableProgram.extendLookupTable({ lookupTable: table!, authority: g.publicKey, payer: g.publicKey, addresses: batch.map((a) => new PublicKey(a)) })], g);
+      log(`lookup table ${table!.toBase58()}: added ${batch.length} accounts (${tx})`);
+    }
+  });
+  if (config.dryRun) noteOnce(`[dry-run] lookup table: would ${plan.create ? 'create our own table with' : 'add'} ${adding} accounts`);
+}
+
+/** The server checks the table on-chain before it accepts it, and a new table takes a moment to show up. */
+async function registerTable(address: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await api.post('/api/keeper/lookup-table', { address });
+    } catch (e) {
+      if (attempt >= 5) throw e;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+}
+
 // ------------------------------------------------------------------ loop
 
 let gasKept = false;
 async function cycle() {
   // The server keeps a sealed copy of every wallet key, so the keeper's disk is not the only one.
   if (!gasKept) await safe('gas wallet copy', async () => void (await api.post('/api/keeper/gas', gas), (gasKept = true)));
+  await safe('lookup table', ensureLookupTable);
   const rows = await api.get<LaunchRow[]>('/api/keeper/launches');
   const launches = new Map(rows.map((r) => [r.id, r]));
   for (const l of rows.filter((r) => r.status === 'pending')) await safe(`confirm ${l.id}`, () => confirmLaunch(l));

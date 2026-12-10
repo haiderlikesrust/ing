@@ -8,7 +8,7 @@ import { createLedger, verifyChain } from './ledger.ts';
 import { createMining, MiningError } from './mining.ts';
 import { allocationLeaf, createEpochs, type ReleasePayload } from './epochs.ts';
 import { createKeeperAuth } from './keeperAuth.ts';
-import { launchTerms, prepareLaunch, pumpState, solCreatorFeeBps } from './pump.ts';
+import { launchTerms, lookupTableWanted, lookupTables, ownLookupTable, prepareLaunch, pumpState, setOwnLookupTable, solCreatorFeeBps } from './pump.ts';
 import { createBitcoinFeed } from './bitcoin.ts';
 import { balances, prepareSwap, swapQuote, transactionStatus, SwapError, MIN_SWAP_LAMPORTS } from './jupiter.ts';
 import { feePercent, quoteOf, type PairKey } from '../../../packages/coin/src/quotes.ts';
@@ -249,7 +249,8 @@ route('GET', /^\/api\/launches\/([\w-]+)$/, ({ params }) => {
 
 route('GET', /^\/api\/launch-terms$/, async () => {
   try {
-    return await launchTerms();
+    // lookupTable: our own address lookup table, once the keeper has made it (null until then)
+    return { ...(await launchTerms()), lookupTable: ownLookupTable() };
   } catch (e: any) {
     throw new HttpError(503, `Could not read pump.fun state from RPC: ${e.message}`);
   }
@@ -506,6 +507,37 @@ route('POST', /^\/api\/keeper\/gas$/, ({ body }) => {
   const b = json(body);
   if (!SOLANA_ADDRESS.test(String(b.address))) throw new HttpError(400, 'Bad gas wallet address');
   keepSealed('gas', null, String(b.address), b.sealed);
+  return { ok: true };
+}, true);
+
+// Our own address lookup table. The server knows which accounts a launch names; the keeper pays for
+// and maintains the table that holds them, and tells the server where it is.
+const setting = {
+  get: (key: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null,
+  set: (key: string, value: string) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value),
+};
+setOwnLookupTable(setting.get('lookup_table'));
+
+route('GET', /^\/api\/keeper\/lookup-table$/, async () => {
+  try {
+    return { address: ownLookupTable(), wanted: await lookupTableWanted() };
+  } catch (e: any) {
+    throw new HttpError(503, `pump.fun state could not be read: ${e.message}`);
+  }
+}, true);
+
+route('POST', /^\/api\/keeper\/lookup-table$/, async ({ body }) => {
+  const address = String(json(body).address ?? '');
+  if (!SOLANA_ADDRESS.test(address)) throw new HttpError(400, 'Bad lookup table address');
+  const before = ownLookupTable();
+  setOwnLookupTable(address);
+  // only keep it if it is really there: a wrong address must not push a working table aside
+  const usable = (await lookupTables().catch(() => [])).some((t) => t.key.toBase58() === address);
+  if (!usable) {
+    setOwnLookupTable(before);
+    throw new HttpError(409, 'That lookup table is not on-chain yet, or has been deactivated');
+  }
+  setting.set('lookup_table', address);
   return { ok: true };
 }, true);
 

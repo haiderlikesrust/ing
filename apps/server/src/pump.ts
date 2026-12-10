@@ -35,25 +35,35 @@ async function loadPumpState() {
   return { global, feeConfig, quoteControl, quote };
 }
 
+let ownTable: string | null = null;
+/** Our own lookup table, once the keeper has made one. It is tried before anyone else's. */
+export function setOwnLookupTable(address: string | null) {
+  ownTable = address;
+  tableCache = null;
+}
+export const ownLookupTable = () => ownTable;
+
 let tableCache: { at: number; value: AddressLookupTableAccount[] } | null = null;
 /**
  * The address lookup tables a launch may use, read from the chain. A table lists accounts that a
  * transaction can then name in one byte instead of 32; create + a WBTC first buy only fits that way.
- * The tables are public ones kept by others (LOOKUP_TABLES). Their contents can only grow, so a
- * transaction built from them is exactly what it shows; if their owner ever closes one it drops out
- * here, and with none left a WBTC first buy is simply not offered.
+ * First comes our own table, which the keeper creates and keeps complete (see lookupTableWanted).
+ * After it come public tables kept by others (LOOKUP_TABLES), used only until ours exists or if it
+ * ever falls short. A table's contents can only grow, so a transaction built from one is exactly what
+ * it shows; a table that is closed drops out here, and with none left a WBTC first buy is not offered.
  */
 export async function lookupTables(): Promise<AddressLookupTableAccount[]> {
   if (tableCache && Date.now() - tableCache.at < 600_000) return tableCache.value;
   const c = connection();
+  const addresses = [...new Set([...(ownTable ? [ownTable] : []), ...config.lookupTables])];
   const found = await Promise.all(
-    config.lookupTables.map((address) =>
+    addresses.map((address) =>
       c.getAddressLookupTable(new PublicKey(address)).then((r) => r.value, () => null),
     ),
   );
   const value = found.filter((t): t is AddressLookupTableAccount => t !== null && t.isActive());
   // a failed read should be retried soon, not remembered for ten minutes
-  tableCache = { at: value.length === config.lookupTables.length ? Date.now() : Date.now() - 540_000, value };
+  tableCache = { at: value.length === addresses.length ? Date.now() : Date.now() - 540_000, value };
   return value;
 }
 
@@ -131,6 +141,52 @@ export async function launchTerms(): Promise<{ pairs: PairTerms[] }> {
   return { pairs: config.pairs.map((k) => all[k]) };
 }
 
+/** create_v2 on the WBTC pair with our creator fee, plus the launcher's first buy when there is one. */
+export async function quoteLaunchInstructions(base: { mint: PublicKey; name: string; symbol: string; uri: string; creator: PublicKey; user: PublicKey; mayhemMode: boolean }, quoteAmount: BN) {
+  const { global, feeConfig, quoteControl, quote } = await pumpState();
+  const creatorFeeBps = new BN(config.creatorFeeBps);
+  // a quote-control quote can't be a mayhem coin (6071)
+  const common = { ...base, quoteMint: quote.mint, quoteTokenProgram: quote.quoteTokenProgram, creatorFeeBps };
+  if (quoteAmount.isZero()) return [await PUMP_SDK.createV2Instruction(common)];
+  return PUMP_SDK.createV2AndBuyV2Instructions({
+    ...common,
+    global,
+    quoteAmount,
+    amount: getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount, quoteMint: quote.mint, quoteControl, creatorFeeBps } as any),
+  } as any);
+}
+
+let wantedCache: { at: number; value: string[] } | null = null;
+const wantedEver = new Set<string>();
+/**
+ * The accounts a WBTC launch with a first buy names no matter who launches what: programs, pump.fun's
+ * own state, the WBTC mint and so on. These are what our lookup table should hold. Found by building
+ * the instructions for many made-up launches and keeping every account that shows up more than
+ * once; anything tied to one coin or one wallet shows up exactly once and is left out. pump.fun picks
+ * two of its fee accounts at random from sets of eight, which is why it takes many launches to see
+ * them all; whatever one pass misses, a later pass adds (the list only grows while the server runs). Programs the
+ * transaction calls directly are left out too: Solana does not let those come from a table.
+ */
+export async function lookupTableWanted(): Promise<string[]> {
+  if (wantedCache && Date.now() - wantedCache.at < 600_000) return wantedCache.value;
+  const seenIn = new Map<string, number>();
+  const called = new Set<string>([ComputeBudgetProgram.programId.toBase58()]);
+  for (let i = 0; i < 160; i++) {
+    if (i % 4 === 3) await new Promise((r) => setImmediate(r)); // let waiting requests through
+    const made = { mint: Keypair.generate().publicKey, creator: Keypair.generate().publicKey, user: Keypair.generate().publicKey };
+    const ixs = await quoteLaunchInstructions({ ...made, name: 'Table', symbol: 'TBL', uri: `${config.publicUrl}/api/metadata/x.json`, mayhemMode: false }, new BN(1000));
+    const accounts = new Set<string>();
+    for (const ix of ixs) {
+      called.add(ix.programId.toBase58());
+      for (const k of ix.keys) if (!k.isSigner) accounts.add(k.pubkey.toBase58());
+    }
+    for (const a of accounts) seenIn.set(a, (seenIn.get(a) ?? 0) + 1);
+  }
+  for (const [a, n] of seenIn) if (n >= 2 && !called.has(a)) wantedEver.add(a);
+  wantedCache = { at: Date.now(), value: [...wantedEver].sort() };
+  return wantedCache.value;
+}
+
 export interface PreparedLaunch {
   feeWallet: string;
   feeWalletSealed: string; // JSON SealedBox
@@ -183,26 +239,7 @@ export async function prepareLaunch(p: {
           amount: getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: null, bondingCurve: null, amount: quoteAmount } as any),
         });
   } else {
-    const creatorFeeBps = new BN(config.creatorFeeBps);
-    // a quote-control quote can't be a mayhem coin (6071)
-    const common = { ...base, quoteMint: quote.mint, quoteTokenProgram: quote.quoteTokenProgram, creatorFeeBps };
-    instructions = quoteAmount.isZero()
-      ? [await PUMP_SDK.createV2Instruction(common)]
-      : await PUMP_SDK.createV2AndBuyV2Instructions({
-          ...common,
-          global,
-          quoteAmount,
-          amount: getBuyTokenAmountFromSolAmount({
-            global,
-            feeConfig,
-            mintSupply: null,
-            bondingCurve: null,
-            amount: quoteAmount,
-            quoteMint: quote.mint,
-            quoteControl,
-            creatorFeeBps,
-          } as any),
-        });
+    instructions = await quoteLaunchInstructions(base, quoteAmount);
   }
 
   const { blockhash } = await connection().getLatestBlockhash('confirmed');
@@ -243,6 +280,8 @@ export async function prepareLaunch(p: {
       } catch {
         // over the size limit with this set of tables
       }
+      // our own table is first in the list: when it is enough on its own, nobody else's is touched
+      if (best && set.length === 1 && set[0].key.toBase58() === ownTable) break;
     }
     if (!best) throw new Error(`A first buy does not fit in the launch transaction on a ${terms.symbol} pair right now. Launch without it, then buy on pump.fun.`);
     transaction = Buffer.from(best).toString('base64');
