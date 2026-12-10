@@ -13,7 +13,10 @@ export const config = {
   creatorFeeBps: Number(env('CREATOR_FEE_BPS', '100')),
   /** 1 = build and simulate every transaction, send nothing, change nothing on the server. */
   dryRun: env('DRY_RUN', '1') !== '0',
+  /** How often the full round runs: confirming launches, buybacks, vault reports, rotation. */
   intervalSeconds: Number(env('KEEPER_INTERVAL_SECONDS', '300')),
+  /** How often miners' payouts are checked and sent in between. Rounds close every minute. */
+  payoutSeconds: Math.max(5, Number(env('PAYOUT_INTERVAL_SECONDS', '15'))),
   /** Smallest buyback on a WBTC pair, in WBTC base units (1000 = 0.00001 WBTC). */
   minBuybackQuote: BigInt(env('MIN_BUYBACK_QUOTE', '1000')!),
   /** Smallest buyback on a SOL pair, in lamports (5000000 = 0.005 SOL). */

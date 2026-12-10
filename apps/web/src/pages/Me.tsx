@@ -64,7 +64,7 @@ export function Me() {
         <section style={{ paddingTop: 48 }}>
           <div className="panel flush cells c3 flow">
             <div><div className="n">01</div><h4>Mine a launch</h4><p>Press start on any live coin. Your address is hashed into every share, so the work can only pay you.</p></div>
-            <div><div className="n">02</div><h4>The epoch closes</h4><p>A slice of the vault is split by share of work. The split is committed to one Merkle root on the public ledger.</p></div>
+            <div><div className="n">02</div><h4>The round closes</h4><p>Every round, a slice of the vault is split by share of work. The split is committed to one Merkle root on the public ledger.</p></div>
             <div><div className="n">03</div><h4>Coins arrive</h4><p>After two post-quantum signatures approve the release, the coins are sent straight to your address.</p></div>
           </div>
           <div style={{ textAlign: 'center', marginTop: 28 }}>

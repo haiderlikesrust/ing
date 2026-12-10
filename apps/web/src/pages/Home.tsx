@@ -2,14 +2,20 @@ import { HashStream } from '../components/HashStream.tsx';
 import { LaunchCard } from '../components/LaunchCard.tsx';
 import { usePoll } from '../hooks.ts';
 import { Link } from '../router.tsx';
-import { hashrate, short } from '../format.ts';
-import type { Launch } from '../api.ts';
+import { useEffect, useState } from 'react';
+import { every, hashrate, short } from '../format.ts';
+import { getMeta, type Launch, type Meta } from '../api.ts';
 
 interface Stats { launches: number; live: number; hashrate: number; miners: number; ledgerHead: string | null }
 
 export function Home() {
   const { data: launches } = usePoll<Launch[]>('/api/launches', 6000);
   const { data: stats } = usePoll<Stats>('/api/stats', 6000);
+  const [meta, setMeta] = useState<Meta | null>(null);
+  useEffect(() => { getMeta().then(setMeta).catch(() => {}); }, []);
+  const payout = meta?.epochSeconds
+    ? `${every(meta.epochSeconds).replace(/^e/, 'E')}, ${meta.emissionBps / 100}% of the vault is paid out by share of work.`
+    : 'A slice of the vault is paid out by share of work, round after round.';
   return (
     <div className="wrap">
       <div className="hero">
@@ -63,7 +69,7 @@ export function Home() {
           <div><div className="n">01</div><h4>Launch on pump.fun</h4><p>pump.fun's own program creates the coin, paired with SOL or WBTC. A sealed fee wallet is the creator, not the dev.</p></div>
           <div><div className="n">02</div><h4>Fees buy it back</h4><p>Every trade pays a creator fee: 1% on WBTC pairs, pump.fun's own rate on SOL pairs. The keeper claims it and buys the coin on the open market.</p></div>
           <div><div className="n">03</div><h4>Stacked in the vault</h4><p>Bought coins sit in a vault whose key is sealed with ML-KEM-1024. Releases need two ML-DSA-87 signatures.</p></div>
-          <div><div className="n">04</div><h4>Mined out by hashing</h4><p>Your browser does SHA-256d work, like Bitcoin. Each epoch, a slice of the vault is paid out by share of work.</p></div>
+          <div><div className="n">04</div><h4>Mined out by hashing</h4><p>Your browser does SHA-256d work, like Bitcoin. {payout}</p></div>
         </div>
       </section>
 

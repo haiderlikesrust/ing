@@ -11,6 +11,9 @@
 //                then pay miners from the vault.
 //   4. rotate    move the vault to a fresh sealed address on a schedule.
 //
+// The full cycle runs every KEEPER_INTERVAL_SECONDS. In between, step 3 alone
+// runs every PAYOUT_INTERVAL_SECONDS, because a payout round closes every minute.
+//
 // DRY_RUN=1 (the default) simulates every transaction and changes nothing.
 
 import { readFileSync } from 'node:fs';
@@ -228,9 +231,16 @@ function checkRelease(r: ReleaseRow, launches: Map<string, LaunchRow>): string |
   return null;
 }
 
-async function releases(launches: Map<string, LaunchRow>) {
-  const list = await api.get<ReleaseRow[]>('/api/keeper/releases');
+/** Dry run never approves, so the same releases come back every time: say each one once. */
+const dryLogged = new Set<string>();
+
+async function releases(launches: Map<string, LaunchRow>, list?: ReleaseRow[]) {
+  list ??= await api.get<ReleaseRow[]>('/api/keeper/releases');
   for (const r of list) {
+    if (config.dryRun) {
+      if (dryLogged.has(r.id)) continue;
+      dryLogged.add(r.id);
+    }
     const p = r.oracle.payload;
     const l = launches.get(p.launchId);
     const problem = checkRelease(r, launches);
@@ -324,6 +334,14 @@ async function cycle() {
   for (const l of rows.filter((r) => r.status === 'live' && r.mint)) await safe(`rotate ${l.id}`, () => rotate(l, open.has(l.id)));
 }
 
+/** Between full rounds: pay any release that is waiting. One request when there is nothing to do. */
+async function payouts() {
+  const list = await api.get<ReleaseRow[]>('/api/keeper/releases');
+  if (list.length === 0) return;
+  const rows = await api.get<LaunchRow[]>('/api/keeper/launches');
+  await releases(new Map(rows.map((r) => [r.id, r])), list);
+}
+
 async function safe(what: string, fn: () => Promise<unknown>) {
   try {
     await fn();
@@ -337,7 +355,13 @@ log(`  server ${config.serverUrl} · rpc ${new URL(config.rpcUrl).host}`);
 log(`  guardian ML-DSA-87 ${pub.guardian.fingerprint} · vault seal ML-KEM-1024 ${pub.vaultKem.fingerprint}`);
 log(`  gas wallet ${gas.address}  ← fund with a little SOL for network fees`);
 const once = process.argv.includes('--once');
+let lastFull = 0;
 do {
-  await safe('cycle', cycle);
-  if (!once) await new Promise((r) => setTimeout(r, config.intervalSeconds * 1000));
+  if (Date.now() - lastFull >= config.intervalSeconds * 1000) {
+    lastFull = Date.now();
+    await safe('cycle', cycle);
+  } else {
+    await safe('payouts', payouts);
+  }
+  if (!once) await new Promise((r) => setTimeout(r, Math.min(config.payoutSeconds, config.intervalSeconds) * 1000));
 } while (!once);

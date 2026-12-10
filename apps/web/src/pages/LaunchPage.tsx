@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LaunchDetail } from '../api.ts';
 import { usePoll, useNow } from '../hooks.ts';
-import { ago, countdown, hashrate, short, solscan, tokens, work } from '../format.ts';
+import { ago, countdown, every, hashrate, short, solscan, tokens, work } from '../format.ts';
 import { CoinImage, CoinLinks } from '../components/LaunchCard.tsx';
 import { Miner, type MinerStats } from '../mining/miner.ts';
 import { connectWallet, isAddress, savedAddress, saveAddress } from '../wallet.ts';
@@ -36,7 +36,7 @@ export function LaunchPage({ id }: { id: string }) {
         <div className="grid g4">
           <div className="panel stat"><div className="k">In the vault</div><div className="v">{tokens(l.vault.balance, l.decimals)}</div><div className="s">{l.symbol} · <span className="pq-badge">ML-KEM-1024 sealed</span></div></div>
           <div className="panel stat"><div className="k">Next release</div><div className="v">{tokens(emission, l.decimals)}</div><div className="s">{l.emissionBps / 100}% of vault · epoch {l.epoch}</div></div>
-          <div className="panel stat"><div className="k">Epoch ends in</div><div className="v">{l.status === 'live' ? countdown(l.epochEndsAt - now) : '—'}</div><div className="s">every {Math.round(l.epochSeconds / 60)} min</div></div>
+          <div className="panel stat"><div className="k">Epoch ends in</div><div className="v">{l.status === 'live' ? countdown(l.epochEndsAt - now) : '—'}</div><div className="s">pays {every(l.epochSeconds)}</div></div>
           <div className="panel stat"><div className="k">Network</div><div className="v">{hashrate(l.mining.hashrate)}</div><div className="s">{l.mining.active} active · {l.mining.miners} this epoch</div></div>
         </div>
       </section>
@@ -215,7 +215,7 @@ function MinerPanel({ launch, emission }: { launch: LaunchDetail; emission: bigi
           </div>
           <div className="spacer" />
           <div className="muted" style={{ fontSize: 12.5 }}>
-            Rewards settle at the end of each epoch and are sent from the vault to your address. Track them on <Link to="/me">My rewards</Link>.
+            Rewards settle {every(launch.epochSeconds)} and are sent from the vault to your address right after. Track them on <Link to="/me">My rewards</Link>.
           </div>
         </div>
       </div>

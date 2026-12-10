@@ -87,6 +87,9 @@ export function openDb(file: string) {
       PRIMARY KEY (launch_id, epoch, address)
     );
 
+    CREATE INDEX IF NOT EXISTS allocations_unpaid ON allocations(launch_id) WHERE paid_tx IS NULL;
+    CREATE INDEX IF NOT EXISTS allocations_address ON allocations(address);
+
     CREATE TABLE IF NOT EXISTS releases (
       id         TEXT PRIMARY KEY,
       launch_id  TEXT NOT NULL,

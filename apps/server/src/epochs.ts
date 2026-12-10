@@ -1,5 +1,7 @@
-// Epoch settlement. When an epoch ends, a fixed share of the vault's free
-// balance is split across miners by work done. Allocations become leaves of a
+// Epoch settlement. When an epoch (a payout round, one minute by default) ends,
+// a fixed share of the vault's free balance is split across miners by work done.
+// A round that pays nobody (no miners, or an empty vault) leaves no record at
+// all: rounds are short, and an idle coin must not grow the ledger. Allocations become leaves of a
 // SHA3-256 Merkle tree; the root goes on the signed ledger and into a vault
 // release proposal signed by the oracle (ML-DSA-87). The keeper will not move a
 // single token until it has recomputed that root itself and co-signed.
@@ -55,6 +57,11 @@ export function createEpochs(db: Db, key: SigningKey, ledger: ReturnType<typeof 
     const root = merkleRoot(leaves);
     const totalWork = rows.reduce((s, r) => s + r.units, 0);
 
+    if (allocations.length === 0) {
+      q.advance.run(now, launch.id);
+      return;
+    }
+
     db.exec('BEGIN');
     try {
       allocations.forEach((a, i) => q.insertAlloc.run(launch.id, launch.epoch, a.address, a.amount.toString(), a.work, i));
@@ -69,7 +76,7 @@ export function createEpochs(db: Db, key: SigningKey, ledger: ReturnType<typeof 
         recipients: allocations.length,
         merkleRoot: root,
       });
-      if (allocations.length > 0) {
+      {
         const payload: ReleasePayload = {
           releaseId: bytesToHex(randomBytes(16)),
           launchId: launch.id,

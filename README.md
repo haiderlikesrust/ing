@@ -113,8 +113,18 @@ mainnet and checks the resulting curve; nothing is sent.
 
 ## Tunables (`.env`)
 
-`EPOCH_SECONDS` (3600), `EMISSION_BPS` (200 = 2% of the free vault balance per epoch), `MAX_RELEASE_BPS` (500,
-guardian cap), `VAULT_ROTATE_HOURS` (24), `MIN_BUYBACK_QUOTE`, `BUYBACK_SLIPPAGE`. See `.env.example`.
+`EPOCH_SECONDS` (60), `EMISSION_BPS` (200 = 2% of the free vault balance per round), `MAX_RELEASE_BPS` (500,
+guardian cap), `VAULT_ROTATE_HOURS` (24), `MIN_BUYBACK_QUOTE`, `BUYBACK_SLIPPAGE`, `PAYOUT_INTERVAL_SECONDS` (15).
+See `.env.example`.
+
+**Payout rounds.** A round (an "epoch" in the code) lasts `EPOCH_SECONDS`. When it closes, `EMISSION_BPS` of
+the vault's unallocated coins is split between that round's miners by work, and the keeper pays it within
+seconds: it checks for waiting releases every `PAYOUT_INTERVAL_SECONDS`. At 2% a minute half the vault is paid
+out in about 34 minutes. Both values are stored on each coin at launch, so changing them only affects coins
+launched afterwards. A round that pays nobody (no miners, or an empty vault) writes nothing. A round that
+does pay writes four signed ledger entries (epoch, release proposed, approved, paid) plus the release itself,
+roughly 40 KB, so a coin mined around the clock adds about 55 MB a day to the database. Each round also costs
+the gas wallet one transaction per five miners.
 
 `PLATFORM_TOKEN_MINT` is the platform coin's mint address. When it is set, the site shows the coin in the
 navigation bar and above the footer, with a copy button and links to pump.fun and Solscan; if the coin was

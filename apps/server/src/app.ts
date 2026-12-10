@@ -110,7 +110,8 @@ const q = {
   buybackTotals: db.prepare(
     'SELECT COUNT(*) AS n, COALESCE(SUM(CAST(quote_in AS INTEGER)),0) AS quote_in, COALESCE(SUM(CAST(tokens_out AS INTEGER)),0) AS tokens_out FROM buybacks WHERE launch_id = ?',
   ),
-  distributed: db.prepare('SELECT COALESCE(SUM(CAST(amount AS INTEGER)),0) AS n FROM allocations WHERE launch_id = ?'),
+  // epochs.reward is what each round allocated; summing rounds is far cheaper than summing every miner's row
+  distributed: db.prepare('SELECT COALESCE(SUM(CAST(reward AS INTEGER)),0) AS n FROM epochs WHERE launch_id = ?'),
   minerAllocs: db.prepare(
     'SELECT a.*, l.symbol, l.name, l.decimals FROM allocations a JOIN launches l ON l.id = a.launch_id WHERE a.address = ? ORDER BY a.epoch DESC LIMIT 200',
   ),
@@ -182,6 +183,9 @@ route('GET', /^\/api\/meta$/, () => ({
   brand: 'Ingot',
   quote: { mint: config.quoteMint, symbol: config.quoteSymbol },
   creatorFeeBps: config.creatorFeeBps,
+  // What a coin launched now gets: the length of a payout round and the share of the vault it pays.
+  epochSeconds: config.epochSeconds,
+  emissionBps: config.emissionBps,
   // launchId is set once the platform coin has been launched here, so the site can link to its page.
   platformToken: config.platformToken && { ...config.platformToken, launchId: (q.launchByMint.get(config.platformToken.mint) as any)?.id ?? null },
   demo: config.demo,
@@ -483,11 +487,23 @@ route('POST', /^\/api\/keeper\/paid$/, ({ body }) => {
   const b = json<{ id: string; payments: { address: string; tx: string }[] }>(body);
   const r = q.release.get(String(b.id)) as any;
   if (!r || r.status !== 'approved') throw new HttpError(409, 'Release is not approved');
-  const mark = db.prepare('UPDATE allocations SET paid_tx = ? WHERE launch_id = ? AND epoch = ? AND address = ? AND paid_tx IS NULL');
-  for (const p of b.payments ?? []) mark.run(String(p.tx), r.launch_id, r.epoch, String(p.address));
+  const mark = db.prepare('UPDATE allocations SET paid_tx = ? WHERE launch_id = ? AND epoch = ? AND address = ? AND paid_tx IS NULL RETURNING amount');
+  let sent = 0n;
+  for (const p of b.payments ?? []) for (const row of mark.all(String(p.tx), r.launch_id, r.epoch, String(p.address)) as { amount: string }[]) sent += BigInt(row.amount);
+  // Those coins have left the vault. Take them off the recorded balance now, so the next round (a minute
+  // away) is not sized on coins that are gone; the keeper's next vault report sets the exact figure.
+  if (sent > 0n) {
+    const l = q.launch.get(r.launch_id) as any;
+    const balance = BigInt(l.vault_balance);
+    db.prepare('UPDATE launches SET vault_balance = ? WHERE id = ?').run((balance > sent ? balance - sent : 0n).toString(), l.id);
+  }
   const left = db.prepare('SELECT COUNT(*) AS n FROM allocations WHERE launch_id = ? AND epoch = ? AND paid_tx IS NULL').get(r.launch_id, r.epoch) as { n: number };
-  if (left.n === 0) db.prepare("UPDATE releases SET status = 'paid' WHERE id = ?").run(r.id);
-  ledger.append('release.paid', { releaseId: r.id, launchId: r.launch_id, epoch: r.epoch, txs: [...new Set((b.payments ?? []).map((p) => p.tx))], remaining: left.n });
+  // One ledger entry per release, written when its last miner is paid, however many transactions that took.
+  if (left.n === 0) {
+    db.prepare("UPDATE releases SET status = 'paid' WHERE id = ?").run(r.id);
+    const txs = (db.prepare('SELECT DISTINCT paid_tx FROM allocations WHERE launch_id = ? AND epoch = ?').all(r.launch_id, r.epoch) as { paid_tx: string }[]).map((x) => x.paid_tx);
+    ledger.append('release.paid', { releaseId: r.id, launchId: r.launch_id, epoch: r.epoch, txs, remaining: 0 });
+  }
   return { ok: true, remaining: left.n };
 }, true);
 
@@ -555,7 +571,7 @@ function seedDemo() {
     { id: 'citr-demo', name: 'Citrine', symbol: 'CITR', desc: 'Demo launch. Vault balance is simulated.', vault: 42_900_000_000_000n },
   ];
   for (const d of demo) {
-    q.insertLaunch.run(d.id, null, d.name, d.symbol, d.desc, '', config.quoteMint, config.creatorFeeBps, 6, 'live', 120, config.emissionBps, now, now - 1000);
+    q.insertLaunch.run(d.id, null, d.name, d.symbol, d.desc, '', config.quoteMint, config.creatorFeeBps, 6, 'live', config.epochSeconds, config.emissionBps, now, now - 1000);
     const fakeVault = 'DEMo' + bytesToHex(randomBytes(20)).replace(/[0lIO]/g, 'x').slice(0, 36);
     db.prepare('UPDATE launches SET vault_address = ?, vault_balance = ?, vault_reported = ? WHERE id = ?').run(fakeVault, d.vault.toString(), now, d.id);
     ledger.append('launch.live', { id: d.id, demo: true, name: d.name, symbol: d.symbol, quoteMint: config.quoteMint, creatorFeeBps: config.creatorFeeBps });

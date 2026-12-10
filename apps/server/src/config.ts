@@ -42,8 +42,9 @@ export const config = {
   platformToken: platformToken(),
   /** 1% creator fee on every trade of a WBTC-paired coin, routed to buybacks. SOL pairs get pump.fun's own rate. */
   creatorFeeBps: Number(env('CREATOR_FEE_BPS', '100')),
-  epochSeconds: Number(env('EPOCH_SECONDS', '3600')),
-  emissionBps: Number(env('EMISSION_BPS', '200')), // 2% of free vault balance per epoch
+  /** A payout round. Each minute a share of the vault is split between that minute's miners. */
+  epochSeconds: Math.max(15, Number(env('EPOCH_SECONDS', '60'))),
+  emissionBps: Number(env('EMISSION_BPS', '200')), // 2% of the vault's free balance per round
   /** Seconds a browser keeps one challenge before asking for a new one. */
   challengeTtl: 300,
   /** Aim for one share every ~8 s per miner; difficulty is per challenge. */

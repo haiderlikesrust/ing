@@ -14,6 +14,9 @@ export interface Meta {
   brand: string;
   quote: { mint: string; symbol: string };
   creatorFeeBps: number;
+  /** For coins launched now: seconds per payout round, and the share of the vault each round pays (basis points). */
+  epochSeconds: number;
+  emissionBps: number;
   platformToken: { mint: string; symbol: string; launchId: string | null } | null;
   demo: boolean;
   pq: { challenge: PqKey; ledger: PqKey; guardian: PqKey; vaultKem: { alg: string; fingerprint: string } };

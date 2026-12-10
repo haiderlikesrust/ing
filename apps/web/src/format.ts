@@ -28,6 +28,14 @@ export function tokens(raw: string | number | bigint, decimals = 6, digits = 2):
   return n.toLocaleString(undefined, { maximumFractionDigits: digits });
 }
 
+/** A payout round's length in words: "every minute", "every 5 minutes", "every hour". */
+export function every(seconds: number): string {
+  const unit = (n: number, word: string) => (n === 1 ? `every ${word}` : `every ${n} ${word}s`);
+  if (seconds % 3600 === 0) return unit(seconds / 3600, 'hour');
+  if (seconds % 60 === 0) return unit(seconds / 60, 'minute');
+  return unit(seconds, 'second');
+}
+
 export const short = (s: string | null | undefined, n = 4) => (s ? `${s.slice(0, n)}…${s.slice(-n)}` : '—');
 
 export function countdown(ms: number): string {
