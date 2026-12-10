@@ -32,7 +32,7 @@ import { planTable, tableRentLamports } from '../../../packages/coin/src/lookup.
 import { config } from './config.ts';
 import { createClient } from './client.ts';
 import { gasWallet, readVaults, unlock, writeVaults, type Custody } from './keys.ts';
-import { closeTokenAccountIx, connection, log, send, tokenBalance, topUpIx, transferIxs } from './chain.ts';
+import { closeTokenAccountIx, connection, log, send, slotForNewTable, tokenBalance, topUpIx, transferIxs } from './chain.ts';
 
 const custody = unlock();
 const api = createClient(custody.guardian);
@@ -367,7 +367,7 @@ async function ensureLookupTable() {
     const batches = [...plan.batches];
     if (plan.create) {
       // the table's address comes from its authority and a recent slot, so it is known before it exists
-      const recentSlot = await connection.getSlot('finalized');
+      const recentSlot = await slotForNewTable();
       const [createIx, created] = AddressLookupTableProgram.createLookupTable({ authority: g.publicKey, payer: g.publicKey, recentSlot });
       const first = batches.shift() ?? [];
       const tx = await send([createIx, AddressLookupTableProgram.extendLookupTable({ lookupTable: created, authority: g.publicKey, payer: g.publicKey, addresses: first.map((a) => new PublicKey(a)) })], g);

@@ -1,5 +1,5 @@
 import {
-  ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, Transaction, type TransactionInstruction,
+  ComputeBudgetProgram, Connection, Keypair, PublicKey, SYSVAR_SLOT_HASHES_PUBKEY, SystemProgram, Transaction, type TransactionInstruction,
 } from '@solana/web3.js';
 import {
   TOKEN_2022_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction,
@@ -38,6 +38,23 @@ export async function send(ixs: TransactionInstruction[], payer: Keypair, signer
   const res = await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, 'confirmed');
   if (res.value.err) throw new Error(`tx ${sig} failed: ${JSON.stringify(res.value.err)}`);
   return sig;
+}
+
+/**
+ * A slot a new lookup table can be created from. The chain only accepts a slot that is in its list of
+ * the last 512 block hashes (the SlotHashes account); "the latest finalized slot" is not always in the
+ * list of the node that ends up checking the transaction, because RPC providers spread requests over
+ * nodes that are a little apart. So the slot is read from that list itself, about a minute back: old
+ * enough for a node that is behind to know it, recent enough to stay listed for two more minutes.
+ */
+export async function slotForNewTable(): Promise<number> {
+  const info = await connection.getAccountInfo(SYSVAR_SLOT_HASHES_PUBKEY, 'confirmed');
+  if (!info) throw new Error('the SlotHashes account could not be read');
+  // layout: u64 count, then count x (u64 slot, 32-byte hash), newest first
+  const count = Number(info.data.readBigUInt64LE(0));
+  if (count === 0) throw new Error('the SlotHashes account is empty');
+  const index = Math.min(150, count - 1);
+  return Number(info.data.readBigUInt64LE(8 + index * 40));
 }
 
 export async function tokenBalance(owner: PublicKey, mint: PublicKey, program = TOKEN_2022_PROGRAM_ID): Promise<bigint> {
