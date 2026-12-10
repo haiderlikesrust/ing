@@ -44,6 +44,7 @@ apps/server/          public API: mining pool, epochs, signed ledger, launch bui
 apps/web/             React site: launches, browser miner (Web Workers), launch flow, ledger verifier
 apps/keeper/          the only process that moves funds: confirm → buyback → release → rotate
 scripts/keygen.ts     generates every key
+deploy/, Dockerfile   one container image for the server and the keeper (docs/DOKPLOY.md)
 tests/                node --test
 ```
 
@@ -60,7 +61,10 @@ For UI work, run `npm run web` (Vite on :5173, proxies `/api` to :8787) alongsid
 
 ## Deploy
 
-**Server** (public host, behind Cloudflare or nginx with TLS):
+**On Dokploy, with zero-downtime updates:** follow [docs/DOKPLOY.md](docs/DOKPLOY.md). The server starts each new
+version next to the old one and hands the database over, so the site and the miners stay up through an update.
+
+**By hand.** Server (public host, behind Cloudflare or nginx with TLS):
 
 ```bash
 cp .env.example .env    # set PUBLIC_URL, RPC_URL, TRUST_PROXY=1

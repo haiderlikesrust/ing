@@ -38,9 +38,22 @@ interface KeyFile {
   [name: string]: { alg: SigningKey['alg']; publicKey: string; secretKey: string };
 }
 
-function loadKey(file: string, name: string): SigningKey {
-  if (!existsSync(file)) throw new Error(`Missing ${file}. Run: npm run keygen`);
-  const k = (JSON.parse(readFileSync(file, 'utf8')) as KeyFile)[name];
+/** A key file, or the same JSON base64-encoded in an environment variable (how a container gets it). */
+function readKeyFile(file: string, envName: string): KeyFile {
+  const inline = process.env[envName];
+  if (inline) {
+    try {
+      return JSON.parse(Buffer.from(inline, 'base64').toString('utf8'));
+    } catch {
+      throw new Error(`${envName} is not base64-encoded JSON`);
+    }
+  }
+  if (!existsSync(file)) throw new Error(`Missing ${file} (and ${envName} is not set). Run: npm run keygen`);
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+
+function loadKey(file: string, envName: string, name: string): SigningKey {
+  const k = readKeyFile(file, envName)[name];
   if (!k) throw new Error(`Key "${name}" not found in ${file}`);
   return { alg: k.alg, publicKey: b64.dec(k.publicKey), secretKey: b64.dec(k.secretKey) };
 }
@@ -49,9 +62,9 @@ export function loadOracleKeys() {
   const file = resolve(config.secretsDir, 'oracle.json');
   return {
     /** Fast key for high-volume mining challenges. */
-    challenge: loadKey(file, 'challenge'),
+    challenge: loadKey(file, 'ORACLE_KEYS_B64', 'challenge'),
     /** Strongest parameter set for the ledger and vault release approvals. */
-    ledger: loadKey(file, 'ledger'),
+    ledger: loadKey(file, 'ORACLE_KEYS_B64', 'ledger'),
   };
 }
 

@@ -18,13 +18,26 @@ export interface Custody {
   sealNew(aad: string): { keypair: Keypair; sealed: SealedBox; sealedHash: string };
 }
 
+/** A key file from secrets/, or the same JSON base64-encoded in an environment variable (how a container gets it). */
+function readKeyFile(name: string, envName: string) {
+  const inline = process.env[envName];
+  if (inline) {
+    try {
+      return JSON.parse(Buffer.from(inline, 'base64').toString('utf8'));
+    } catch {
+      throw new Error(`${envName} is not base64-encoded JSON`);
+    }
+  }
+  return JSON.parse(readFileSync(resolve(config.secretsDir, name), 'utf8'));
+}
+
 export function unlock(): Custody {
   const passphrase = process.env.VAULT_PASSPHRASE;
   if (!passphrase) throw new Error('VAULT_PASSPHRASE is not set');
-  const kemFile = JSON.parse(readFileSync(resolve(config.secretsDir, 'vault-kem.json'), 'utf8'));
+  const kemFile = readKeyFile('vault-kem.json', 'VAULT_KEM_B64');
   const kemSecret = unwrapWithPassphrase(kemFile.secretKey, passphrase);
   const kemPublicKey = b64.dec(kemFile.publicKey);
-  const g = JSON.parse(readFileSync(resolve(config.secretsDir, 'guardian.json'), 'utf8')).guardian;
+  const g = readKeyFile('guardian.json', 'GUARDIAN_KEYS_B64').guardian;
   const guardian: SigningKey = { alg: g.alg, publicKey: b64.dec(g.publicKey), secretKey: b64.dec(g.secretKey) };
 
   process.on('exit', () => kemSecret.fill(0));

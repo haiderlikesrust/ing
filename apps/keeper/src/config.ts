@@ -1,4 +1,4 @@
-﻿import { resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '../../..');
 const env = (k: string, d?: string) => process.env[k] ?? d;
