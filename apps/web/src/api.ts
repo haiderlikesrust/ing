@@ -58,7 +58,7 @@ export interface Launch {
   /** 'ingot': fixed at launch. 'pump': set by pump.fun, which can change it. */
   feeSetBy: 'ingot' | 'pump';
   decimals: number;
-  status: 'pending' | 'live' | 'paused';
+  status: 'pending' | 'live' | 'paused' | 'failed';
   epoch: number;
   epochSeconds: number;
   epochEndsAt: number;

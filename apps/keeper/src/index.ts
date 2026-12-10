@@ -420,11 +420,15 @@ async function cycle() {
   for (const l of rows.filter((r) => r.status === 'live' && r.mint)) await safe(`rotate ${l.id}`, () => rotate(l, open.has(l.id)));
 }
 
-/** Between full rounds: pay any release that is waiting. One request when there is nothing to do. */
+/**
+ * Between full rounds, every few seconds: check launches that are waiting for their create
+ * transaction, so a new coin opens for mining right after it lands, and pay any release that is waiting.
+ */
 async function payouts() {
+  const rows = await api.get<LaunchRow[]>('/api/keeper/launches');
+  for (const l of rows.filter((r) => r.status === 'pending')) await safe(`confirm ${l.id}`, () => confirmLaunch(l));
   const list = await api.get<ReleaseRow[]>('/api/keeper/releases');
   if (list.length === 0) return;
-  const rows = await api.get<LaunchRow[]>('/api/keeper/launches');
   await releases(new Map(rows.map((r) => [r.id, r])), list);
 }
 

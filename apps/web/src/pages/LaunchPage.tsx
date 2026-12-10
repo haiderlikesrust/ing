@@ -48,7 +48,9 @@ export function LaunchPage({ id }: { id: string }) {
         <div className="notice">
           {l.status === 'pending'
             ? `This launch is waiting for the keeper to confirm the coin on-chain (paired with ${l.quote.symbol}, creator fee to the sealed fee wallet). Mining opens right after.`
-            : 'Mining is paused for this launch.'}
+            : l.status === 'failed'
+              ? 'This launch never reached the chain: its create transaction did not go through, so no coin was made and nothing was spent on it.'
+              : 'Mining is paused for this launch.'}
         </div>
       )}
 

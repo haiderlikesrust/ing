@@ -19,7 +19,7 @@ export function openDb(file: string) {
       quote_mint      TEXT NOT NULL,
       creator_fee_bps INTEGER NOT NULL,
       decimals        INTEGER NOT NULL DEFAULT 6,
-      status          TEXT NOT NULL,            -- pending | live | paused
+      status          TEXT NOT NULL,            -- pending | live | paused | failed
       epoch_seconds   INTEGER NOT NULL,
       emission_bps    INTEGER NOT NULL,         -- share of free vault balance released per epoch
       epoch           INTEGER NOT NULL DEFAULT 0,

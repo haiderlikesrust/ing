@@ -123,7 +123,8 @@ function allowPrepare(ip: string, max = 5, windowMs = 3600_000) {
 
 const q = {
   // public list: hide launches whose create transaction was never sent
-  launches: db.prepare("SELECT * FROM launches WHERE status != 'pending' OR create_tx IS NOT NULL ORDER BY created_at DESC"),
+  // 'failed' is a launch whose create transaction never landed: no coin exists, so it is not listed
+  launches: db.prepare("SELECT * FROM launches WHERE status != 'failed' AND (status != 'pending' OR create_tx IS NOT NULL) ORDER BY created_at DESC"),
   allLaunches: db.prepare('SELECT * FROM launches ORDER BY created_at DESC'),
   launch: db.prepare('SELECT * FROM launches WHERE id = ?'),
   launchByMint: db.prepare('SELECT * FROM launches WHERE mint = ?'),
@@ -471,11 +472,24 @@ function keepSealed(role: 'vault' | 'gas', launchId: string | null, address: str
 
 route('GET', /^\/api\/keeper\/launches$/, () => q.allLaunches.all(), true);
 
+const NEVER_LANDED = /never landed/i;
+// Launches rejected before 'failed' existed were stored as paused; the ledger says which never landed.
+for (const row of db.prepare("SELECT body FROM ledger WHERE kind = 'launch.rejected'").all() as { body: string }[]) {
+  try {
+    const b = JSON.parse(row.body);
+    if (NEVER_LANDED.test(String(b.reason ?? ''))) db.prepare("UPDATE launches SET status = 'failed' WHERE id = ? AND status = 'paused'").run(String(b.id));
+  } catch {
+    // not a body this version wrote
+  }
+}
+
 route('POST', /^\/api\/keeper\/confirm-launch$/, ({ body }) => {
   const b = json(body);
   const l = q.launch.get(String(b.id)) as any;
   if (!l) throw new HttpError(404, 'Unknown launch');
-  const status = b.ok ? 'live' : 'paused';
+  // not ok is either a coin that exists but is not set up as promised (paused, still shown), or one
+  // whose create transaction never landed (failed: there is no coin)
+  const status = b.ok ? 'live' : NEVER_LANDED.test(String(b.reason ?? '')) ? 'failed' : 'paused';
   db.prepare('UPDATE launches SET status = ?, decimals = ?, epoch_started = ? WHERE id = ?').run(status, Number(b.decimals ?? 6), Date.now(), l.id);
   ledger.append(b.ok ? 'launch.live' : 'launch.rejected', {
     id: l.id, mint: l.mint, name: l.name, symbol: l.symbol, quoteMint: l.quote_mint, creatorFeeBps: pairView(l).creatorFeeBps, feeSetBy: pairView(l).feeSetBy,
