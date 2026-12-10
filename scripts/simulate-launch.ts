@@ -3,7 +3,7 @@
 //
 //   node scripts/simulate-launch.ts <any funded SOL address> [wbtc|sol] [first buy, in base units]
 
-import { Connection, Keypair, PublicKey, Transaction } from '@solana/web3.js';
+import { Connection, Keypair, PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
 import { PUMP_SDK, bondingCurvePda, normalizeQuoteMint } from '@pump-fun/pump-sdk';
 import { launchTerms, prepareLaunch } from '../apps/server/src/pump.ts';
 import { config } from '../apps/server/src/config.ts';
@@ -24,14 +24,18 @@ for (const t of (await launchTerms()).pairs) {
 
 const mint = Keypair.generate();
 const prep = await prepareLaunch({ mint: mint.publicKey.toBase58(), user: payer, name: 'Simulated', symbol: 'SIM', pair, initialBuy });
-const tx = Transaction.from(Buffer.from(prep.transaction, 'base64'));
+const raw = Buffer.from(prep.transaction, 'base64');
+const versioned = prep.version === 0 ? VersionedTransaction.deserialize(raw) : null;
+const tx = versioned ? null : Transaction.from(raw);
 console.log(`\nsimulating a ${pair.toUpperCase()} launch${initialBuy === '0' ? '' : ` with a first buy of ${initialBuy} base units`}`);
 console.log('mint:', mint.publicKey.toBase58(), '· fee wallet (creator):', prep.feeWallet);
-console.log('instructions:', tx.instructions.map((i) => i.programId.toBase58()));
+console.log(`${raw.length} bytes ·`, versioned ? `versioned, ${versioned.message.addressTableLookups.length} lookup table(s)` : `legacy · instructions: ${tx!.instructions.map((i) => i.programId.toBase58().slice(0, 8)).join(', ')}`);
 
 // no signers => signatures are not checked; ask for the curve account as the transaction leaves it
 const curve = bondingCurvePda(mint.publicKey);
-const sim = await connection.simulateTransaction(tx, undefined, [curve]);
+const sim = versioned
+  ? await connection.simulateTransaction(versioned, { sigVerify: false, replaceRecentBlockhash: true, accounts: { encoding: 'base64', addresses: [curve.toBase58()] } })
+  : await connection.simulateTransaction(tx!, undefined, [curve]);
 console.log(sim.value.err ? 'SIMULATION FAILED' : 'SIMULATION OK', JSON.stringify(sim.value.err), '· CU', sim.value.unitsConsumed);
 for (const line of (sim.value.logs ?? []).filter((l) => /Instruction:|error|failed|success/i.test(l)).slice(0, 14)) console.log('  ', line);
 

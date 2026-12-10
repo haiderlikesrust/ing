@@ -21,6 +21,15 @@ interface PairTerms {
   source: string;
 }
 interface Terms { pairs: PairTerms[] }
+/** What an amount of SOL buys in the pair token through Jupiter (GET /api/swap/quote). */
+interface SwapQuote { inAmount: string; outAmount: string; minOut: string; slippageBps: number; priceImpact: number; route: string }
+
+/** Base units as a plain decimal, without trailing zeros. */
+function fromBaseUnits(raw: string, decimals: number): string {
+  const s = raw.padStart(decimals + 1, '0');
+  return `${s.slice(0, -decimals)}.${s.slice(-decimals)}`.replace(/\.?0+$/, '');
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const PAIR_NOTE: Record<PairKey, string> = {
   sol: 'What most traders already hold. pump.fun sets the fee.',
@@ -50,6 +59,10 @@ export function Create() {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<{ id: string; sig: string; pair: PairTerms } | null>(null);
+  // On a WBTC pair the first buy can be paid in SOL (swapped to WBTC through Jupiter first) or in WBTC already held.
+  const [payWith, setPayWith] = useState<'sol' | 'pair'>('sol');
+  const [quote, setQuote] = useState<{ for: string; value?: SwapQuote; error?: string } | null>(null);
+  const [held, setHeld] = useState<{ lamports: string; quote: string } | null>(null);
 
   useEffect(() => {
     getMeta().then(setMeta);
@@ -59,6 +72,33 @@ export function Create() {
   // The chosen pair, or the first one pump.fun accepts right now.
   const pair = terms ? (terms.pairs.find((p) => p.key === pairKey) ?? terms.pairs.find((p) => p.allowed) ?? terms.pairs[0]) : null;
   const fee = pair ? feePercent(pair.creatorFeeBps) : '';
+  /** True when the first buy is typed in SOL and swapped before the launch. */
+  const viaSwap = pair?.key === 'wbtc' && pair.firstBuy && payWith === 'sol';
+  let buyUnits = '0';
+  let buyErr: string | null = null;
+  try { buyUnits = pair?.firstBuy ? toBaseUnits(f.initialBuy, viaSwap ? 9 : pair.decimals) : '0'; } catch (e: any) { buyErr = e.message; }
+  if (!buyErr && viaSwap && buyUnits !== '0' && BigInt(buyUnits) < 1_000_000n) buyErr = 'The smallest first buy paid in SOL is 0.001 SOL.';
+
+  // Live estimate of what the SOL buys, a moment after typing stops.
+  useEffect(() => {
+    if (!viaSwap || buyErr || buyUnits === '0') return setQuote(null);
+    let alive = true;
+    const t = setTimeout(() => {
+      api<SwapQuote>(`/api/swap/quote?lamports=${buyUnits}`)
+        .then((value) => alive && setQuote({ for: buyUnits, value }))
+        .catch((e) => alive && setQuote({ for: buyUnits, error: e.message }));
+    }, 700);
+    return () => { alive = false; clearTimeout(t); };
+  }, [viaSwap, buyUnits, buyErr]);
+
+  // What the connected wallet holds, to show next to the amount.
+  useEffect(() => {
+    setHeld(null);
+    if (!wallet || pair?.key !== 'wbtc') return;
+    let alive = true;
+    api<{ lamports: string; quote: string }>(`/api/balances/${wallet}`).then((b) => alive && setHeld(b)).catch(() => {});
+    return () => { alive = false; };
+  }, [wallet, pair?.key]);
 
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
 
@@ -83,6 +123,7 @@ export function Create() {
 
   async function launch() {
     setErr(null);
+    let swapped: string | null = null;
     try {
       if (!pair) throw new Error('pump.fun terms not loaded yet');
       if (!pair.allowed) throw new Error(`pump.fun is not accepting ${pair.symbol} launches with a creator fee right now.`);
@@ -90,12 +131,32 @@ export function Create() {
       if (!w) throw new Error('Connect a Solana wallet (Phantom, Solflare or Backpack) to pay for the launch.');
       const user = wallet || (await connectWallet());
       setWallet(user);
-      const initialBuy = pair.firstBuy ? toBaseUnits(f.initialBuy, pair.decimals) : '0';
+      if (buyErr) throw new Error(buyErr);
+      let initialBuy = buyUnits;
+      const { Keypair, Transaction, VersionedTransaction } = await import('@solana/web3.js');
+
+      if (viaSwap && buyUnits !== '0') {
+        // Step 1 of 2: SOL becomes WBTC in the launcher's own wallet. The launch then spends the least the swap can return.
+        setBusy('Preparing the swap…');
+        const swap = await api<SwapQuote & { transaction: string }>('/api/swap/prepare', { user, lamports: buyUnits });
+        setBusy(`Approve the swap in your wallet (1 of 2): ${f.initialBuy} SOL for about ${fromBaseUnits(swap.outAmount, pair.decimals)} ${pair.symbol}…`);
+        const { signature } = await w.signAndSendTransaction(VersionedTransaction.deserialize(b64.dec(swap.transaction)));
+        setBusy('Waiting for the swap to confirm…');
+        let status = 'pending';
+        for (let i = 0; i < 45 && status === 'pending'; i++) {
+          await sleep(2000);
+          status = await api<{ status: string }>(`/api/tx/${signature}`).then((s) => s.status, () => 'pending');
+        }
+        if (status === 'failed') throw new Error('The swap failed on-chain, so no SOL was swapped. Try again.');
+        // From here the SOL is WBTC in the wallet: if anything below fails, pay the next attempt with it.
+        swapped = fromBaseUnits(swap.minOut, pair.decimals);
+        if (status !== 'confirmed') throw new Error('The swap has not confirmed after 90 seconds.');
+        initialBuy = swap.minOut;
+      }
 
       setBusy('Preparing transaction…');
-      const { Keypair, Transaction } = await import('@solana/web3.js');
       const mint = Keypair.generate();
-      const prep = await api<{ id: string; transaction: string; feeWallet: string }>('/api/launches/prepare', {
+      const prep = await api<{ id: string; transaction: string; version?: 'legacy' | 0; feeWallet: string }>('/api/launches/prepare', {
         mint: mint.publicKey.toBase58(),
         user,
         name: f.name,
@@ -108,14 +169,26 @@ export function Create() {
         initialBuy,
       });
 
-      setBusy('Approve in your wallet…');
-      const tx = Transaction.from(b64.dec(prep.transaction));
-      tx.partialSign(mint);
+      setBusy(swapped ? 'Approve the launch in your wallet (2 of 2)…' : 'Approve in your wallet…');
+      let tx;
+      if (prep.version === 0) {
+        tx = VersionedTransaction.deserialize(b64.dec(prep.transaction));
+        tx.sign([mint]);
+      } else {
+        tx = Transaction.from(b64.dec(prep.transaction));
+        tx.partialSign(mint);
+      }
       const { signature } = await w.signAndSendTransaction(tx);
       await api(`/api/launches/${prep.id}/submitted`, { signature });
       setDone({ id: prep.id, sig: signature, pair });
     } catch (e: any) {
-      setErr(e?.message ?? String(e));
+      const message = e?.message ?? String(e);
+      if (swapped) {
+        // The SOL is already WBTC in their wallet: set the form up to spend that instead of swapping again.
+        setPayWith('pair');
+        setF((v) => ({ ...v, initialBuy: swapped! }));
+        setErr(`${message} Your swap was sent: once it confirms, at least ${swapped} ${pair?.symbol ?? 'WBTC'} is in your wallet. The first buy is now set to be paid with it, so pressing launch again will not swap twice.`);
+      } else setErr(message);
     } finally {
       setBusy(null);
     }
@@ -129,6 +202,7 @@ export function Create() {
     : f.symbol.length < 2 ? 'Give it a ticker of at least 2 characters.'
     : links.websiteErr ? links.websiteErr
     : links.twitterErr ? links.twitterErr
+    : buyErr ? buyErr
     : imageBusy ? 'Preparing the image…'
     : null;
 
@@ -239,13 +313,44 @@ export function Create() {
           <div className="form-section">Your first buy</div>
           {pair && !pair.firstBuy ? (
             <div className="notice info" style={{ marginBottom: 18 }}>
-              A {pair.symbol} launch has no room for a buy in the same transaction. Launch first, then buy on pump.fun like everyone else.
+              A first buy on a {pair.symbol} pair is not available right now. Launch first, then buy on pump.fun like everyone else.
             </div>
           ) : (
             <div className="field">
-              <label htmlFor="c-buy">Amount in {pair?.symbol ?? 'SOL'} (optional)</label>
-              <input id="c-buy" inputMode="decimal" value={f.initialBuy} onChange={set('initialBuy')} placeholder="0.5" />
-              <div className="hint">Spent from your wallet's {pair?.symbol ?? 'SOL'} in the same transaction that creates the coin. Leave empty to skip.</div>
+              {pair?.key === 'wbtc' && (
+                <div className="seg" role="radiogroup" aria-label="Pay the first buy with">
+                  {(['sol', 'pair'] as const).map((k) => (
+                    <button key={k} type="button" role="radio" aria-checked={payWith === k} className={payWith === k ? 'on' : ''} onClick={() => { setPayWith(k); setF({ ...f, initialBuy: '' }); }}>
+                      Pay with {k === 'sol' ? 'SOL' : pair.symbol}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <label htmlFor="c-buy">Amount in {viaSwap ? 'SOL' : pair?.symbol ?? 'SOL'} (optional)</label>
+              <input id="c-buy" inputMode="decimal" value={f.initialBuy} onChange={set('initialBuy')} placeholder={pair?.key === 'wbtc' && !viaSwap ? '0.0005' : '0.5'} aria-invalid={!!buyErr} />
+              {buyErr && <div className="hint bad" role="alert">{buyErr}</div>}
+              {viaSwap ? (
+                <>
+                  {buyUnits !== '0' && !buyErr && (
+                    <div className="swap-quote" aria-live="polite">
+                      {quote?.for !== buyUnits ? 'Getting a price from Jupiter…'
+                        : quote.error ? <span className="bad">{quote.error}</span>
+                        : quote.value ? <>≈ <b>{fromBaseUnits(quote.value.outAmount, pair!.decimals)} {pair!.symbol}</b> · at least {fromBaseUnits(quote.value.minOut, pair!.decimals)} · via {quote.value.route || 'Jupiter'}{quote.value.priceImpact >= 0.01 ? <span className="bad"> · moves the price {(quote.value.priceImpact * 100).toFixed(1)}%</span> : null}</>
+                        : null}
+                    </div>
+                  )}
+                  <div className="hint">
+                    Two approvals. First Jupiter swaps your SOL to {pair!.symbol} in your own wallet; then one transaction creates the coin and buys with
+                    the least the swap can return, so nobody can buy ahead of you. Anything the swap returns above that stays in your wallet as {pair!.symbol}.
+                    If the launch does not go through after the swap, you keep the {pair!.symbol}. Leave empty to skip.
+                  </div>
+                </>
+              ) : (
+                <div className="hint">
+                  Spent from your wallet's {pair?.symbol ?? 'SOL'} in the same transaction that creates the coin
+                  {pair?.key === 'wbtc' && held ? ` (you hold ${fromBaseUnits(held.quote, pair.decimals)} ${pair.symbol})` : ''}. Leave empty to skip.
+                </div>
+              )}
             </div>
           )}
 
@@ -289,7 +394,7 @@ export function Create() {
           <div className="panel">
             <h3>What happens next</h3>
             <ol className="next">
-              <li><b>You sign one transaction</b>pump.fun creates the coin and makes your first buy, if you set one.</li>
+              <li><b>You sign {viaSwap && buyUnits !== '0' ? 'two transactions' : 'one transaction'}</b>{viaSwap && buyUnits !== '0' ? `A Jupiter swap from SOL to ${pair!.symbol}, then the launch: pump.fun creates the coin and makes your first buy.` : 'pump.fun creates the coin and makes your first buy, if you set one.'}</li>
               <li><b>The keeper confirms it</b>It checks the pair, the fee and the creator on-chain. This takes a few minutes.</li>
               <li><b>Mining opens</b>Fees start buying the coin back, and anyone can mine it from the vault.</li>
             </ol>

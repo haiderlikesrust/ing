@@ -72,6 +72,12 @@ export const config = {
   maxBits: 44,
   startBits: 16,
   maxChallengesPerIpPerMinute: 30,
+  /** Jupiter's swap API, for a first buy on a WBTC pair paid in SOL. A key is optional (it only lifts the rate limit). */
+  jupiterUrl: env('JUPITER_URL', 'https://api.jup.ag/swap/v2')!.replace(/\/$/, ''),
+  jupiterApiKey: env('JUPITER_API_KEY', '')!.trim(),
+  swapSlippageBps: Math.min(1000, Math.max(10, Number(env('SWAP_SLIPPAGE_BPS', '100')))),
+  /** Address lookup tables that shorten the launch transaction enough for create + a WBTC first buy to fit. */
+  lookupTables: env('LOOKUP_TABLES', 'EE4aX7ixSRDsLkqHafgV6NqDXRXuojVH1FQQUTEeADRS,FfPLBDxBmXsjBpWTs5xCYuM1nPHeqJELvhX378yc6bHV')!.split(',').map((s) => s.trim()).filter(Boolean),
   bitcoin: bitcoin(),
   demo: env('DEMO', '0') === '1',
   trustProxy: env('TRUST_PROXY', '0') === '1',

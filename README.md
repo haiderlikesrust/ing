@@ -91,7 +91,7 @@ passphrase. **Lose them and the vault funds are gone.**
 1. The browser generates the mint keypair and calls `POST /api/launches/prepare`.
 2. The server makes a fee wallet, seals its key to the vault ML-KEM key, and returns an unsigned
    `create_v2` transaction with creator = fee wallet: WBTC quote and `creatorFeeBps = 100`, or SOL with no
-   rate (plus an optional first buy, which only fits in the transaction on SOL).
+   rate, plus an optional first buy in the same transaction (see below).
 3. The browser signs with the mint key, and the launcher's wallet signs and sends.
 4. The keeper reads the bonding curve. Only if creator, quote and fee all match does the launch go live for mining.
 
@@ -99,6 +99,24 @@ The coin's picture is uploaded with the launch. The browser crops it to a square
 checks it is a real PNG or JPEG under 400 KB and keeps it in the database (`images` table), served at
 `/api/images/<hash>.png`. Links to pictures on other hosts are not accepted. A website and an X (Twitter)
 handle are optional; both appear on the coin's page and in the metadata pump.fun reads.
+
+**First buy.** The launcher's own buy is in the same transaction that creates the coin, so nobody can buy
+ahead of it. On SOL that is a classic transaction. On WBTC, create plus buy is about 1,550 bytes, over the
+1,232-byte limit, so the server builds a versioned transaction that names the shared accounts through an
+address lookup table (about 1,100 bytes). The tables are public ones kept by others (`LOOKUP_TABLES`, two
+by default); they are read from the chain, their contents can only grow, and if none is left a WBTC first
+buy is simply not offered. A WBTC first buy can be paid two ways:
+
+- **In WBTC** the launcher already holds.
+- **In SOL**, swapped through Jupiter first. `POST /api/swap/prepare` asks Jupiter's `/swap/v2/build` for a
+  SOL to WBTC route (no Jupiter fee on that endpoint), puts the instructions in a transaction for the
+  launcher's wallet, refuses it if it would need any other signer, and test-runs it. The launcher approves
+  the swap, the site waits for it to confirm (`GET /api/tx/<signature>`), then the launch buys with the
+  least the swap could return (`SWAP_SLIPPAGE_BPS`, default 1%); anything above that stays in the wallet as
+  WBTC. Two approvals, and if the launch fails after the swap the launcher keeps the WBTC and the form
+  switches to paying with it. The launcher's public address is sent to Jupiter to build the swap.
+  Without `JUPITER_API_KEY` Jupiter allows one request every two seconds from the server, which is enough
+  for occasional launches; a free key from Jupiter's developer portal lifts that.
 
 `GET /api/launch-terms` reads pump.fun's live global state. When this was built, WBTC was listed through
 pump.fun's quote control and the maximum configurable creator fee was exactly 100 bps (1%).

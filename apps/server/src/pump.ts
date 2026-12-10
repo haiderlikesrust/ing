@@ -12,7 +12,7 @@
 //   SOL   pump.fun ignores a requested rate and pays the creator its own
 //         schedule rate (FeeConfig.feeTiers), so that is the buyback fee.
 
-import { Connection, Keypair, PublicKey, ComputeBudgetProgram, Transaction } from '@solana/web3.js';
+import { AddressLookupTableAccount, Connection, Keypair, PublicKey, ComputeBudgetProgram, Transaction, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
 import BN from 'bn.js';
 import { OnlinePumpSdk, PUMP_SDK, getBuyTokenAmountFromSolAmount } from '@pump-fun/pump-sdk';
 import { b64, seal, sha3Hex } from '../../../packages/pq/src/index.ts';
@@ -33,6 +33,28 @@ async function loadPumpState() {
     sdk.resolveQuoteMint(quoteMint),
   ]);
   return { global, feeConfig, quoteControl, quote };
+}
+
+let tableCache: { at: number; value: AddressLookupTableAccount[] } | null = null;
+/**
+ * The address lookup tables a launch may use, read from the chain. A table lists accounts that a
+ * transaction can then name in one byte instead of 32; create + a WBTC first buy only fits that way.
+ * The tables are public ones kept by others (LOOKUP_TABLES). Their contents can only grow, so a
+ * transaction built from them is exactly what it shows; if their owner ever closes one it drops out
+ * here, and with none left a WBTC first buy is simply not offered.
+ */
+export async function lookupTables(): Promise<AddressLookupTableAccount[]> {
+  if (tableCache && Date.now() - tableCache.at < 600_000) return tableCache.value;
+  const c = connection();
+  const found = await Promise.all(
+    config.lookupTables.map((address) =>
+      c.getAddressLookupTable(new PublicKey(address)).then((r) => r.value, () => null),
+    ),
+  );
+  const value = found.filter((t): t is AddressLookupTableAccount => t !== null && t.isActive());
+  // a failed read should be retried soon, not remembered for ten minutes
+  tableCache = { at: value.length === config.lookupTables.length ? Date.now() : Date.now() - 540_000, value };
+  return value;
 }
 
 /** pump.fun global state changes rarely; refresh it at most once a minute. */
@@ -72,7 +94,7 @@ export interface PairTerms {
 
 /** What pump.fun currently allows on each pair we offer, for the launch form. */
 export async function launchTerms(): Promise<{ pairs: PairTerms[] }> {
-  const { global, feeConfig, quote } = await pumpState();
+  const [{ global, feeConfig, quote }, tables] = await Promise.all([pumpState(), lookupTables().catch(() => [])]);
   const g = global as any;
   const configurable = Boolean(g.creatorFeeConfigurable);
   const maxBps = Number(g.maxConfigurableCreatorFeeBps?.toString?.() ?? 0);
@@ -88,7 +110,8 @@ export async function launchTerms(): Promise<{ pairs: PairTerms[] }> {
       feeSetBy: 'ingot',
       feeVaries: false,
       allowed: configurable && config.creatorFeeBps >= 1 && config.creatorFeeBps <= maxBps,
-      firstBuy: false,
+      // create + a WBTC buy is too long for one transaction unless a lookup table shortens it
+      firstBuy: tables.length > 0,
       source: quote.source,
     },
     sol: {
@@ -113,6 +136,8 @@ export interface PreparedLaunch {
   feeWalletSealed: string; // JSON SealedBox
   feeWalletSealedHash: string;
   transaction: string; // base64, unsigned
+  /** 'legacy' for the classic format, 0 for a versioned transaction that uses lookup tables. */
+  version: 'legacy' | 0;
   uri: string;
   quoteMint: string;
   /** The creator fee at launch. On SOL this is pump.fun's rate at that moment. */
@@ -191,7 +216,6 @@ export async function prepareLaunch(p: {
   };
   // A Solana transaction holds 1232 bytes. Create plus a first buy is close to that on SOL: there the
   // compute-budget instruction is left out (the default budget of 200k per instruction is enough).
-  // On WBTC the pair's extra accounts put create plus buy well over, so that is refused up front.
   const fits = (t: Transaction) => {
     try {
       return t.serialize({ requireAllSignatures: false, verifySignatures: false }).length <= 1232;
@@ -201,13 +225,36 @@ export async function prepareLaunch(p: {
   };
   let tx = build(true);
   if (!fits(tx)) tx = build(false);
-  if (!fits(tx)) throw new Error(`A first buy does not fit in the launch transaction on a ${terms.symbol} pair. Launch without it, then buy on pump.fun.`);
+  let transaction: string;
+  let version: 'legacy' | 0 = 'legacy';
+  if (fits(tx)) {
+    transaction = tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString('base64');
+  } else {
+    // On WBTC the pair's extra accounts put create plus buy near 1,550 bytes. A versioned transaction
+    // that names the shared accounts through a lookup table brings it to about 1,060.
+    const tables = await lookupTables();
+    const budget = ComputeBudgetProgram.setComputeUnitLimit({ units: 500_000 });
+    let best: Uint8Array | null = null;
+    for (const set of [...tables.map((t) => [t]), tables]) {
+      if (!set.length) continue;
+      try {
+        const bytes = new VersionedTransaction(new TransactionMessage({ payerKey: user, recentBlockhash: blockhash, instructions: [budget, ...instructions] }).compileToV0Message(set)).serialize();
+        if (bytes.length <= 1232 && (!best || bytes.length < best.length)) best = bytes;
+      } catch {
+        // over the size limit with this set of tables
+      }
+    }
+    if (!best) throw new Error(`A first buy does not fit in the launch transaction on a ${terms.symbol} pair right now. Launch without it, then buy on pump.fun.`);
+    transaction = Buffer.from(best).toString('base64');
+    version = 0;
+  }
 
   return {
     feeWallet: feeWallet.publicKey.toBase58(),
     feeWalletSealed: sealedJson,
     feeWalletSealedHash: sha3Hex(sealedJson),
-    transaction: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString('base64'),
+    transaction,
+    version,
     uri,
     quoteMint: terms.mint,
     creatorFeeBps: terms.creatorFeeBps,

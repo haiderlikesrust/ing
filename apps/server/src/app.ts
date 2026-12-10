@@ -10,6 +10,7 @@ import { allocationLeaf, createEpochs, type ReleasePayload } from './epochs.ts';
 import { createKeeperAuth } from './keeperAuth.ts';
 import { launchTerms, prepareLaunch, pumpState, solCreatorFeeBps } from './pump.ts';
 import { createBitcoinFeed } from './bitcoin.ts';
+import { balances, prepareSwap, swapQuote, transactionStatus, SwapError, MIN_SWAP_LAMPORTS } from './jupiter.ts';
 import { feePercent, quoteOf, type PairKey } from '../../../packages/coin/src/quotes.ts';
 import { createImages, MAX_IMAGE_BYTES, parseImage } from './images.ts';
 import { normalizeTwitter, normalizeWebsite, twitterUrl } from '../../../packages/coin/src/links.ts';
@@ -91,6 +92,22 @@ function clientIp(req: IncomingMessage) {
 }
 
 const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+/** A sliding-window cap per IP for routes that call out to other services. */
+function limiter(max: number, windowMs: number) {
+  const hits = new Map<string, number[]>();
+  return (ip: string) => {
+    const now = Date.now();
+    if (hits.size > 5000) hits.clear();
+    const recent = (hits.get(ip) ?? []).filter((t) => now - t < windowMs);
+    if (recent.length >= max) return false;
+    hits.set(ip, [...recent, now]);
+    return true;
+  };
+}
+const allowQuote = limiter(20, 60_000);
+const allowSwap = limiter(6, 600_000);
+const allowLookup = limiter(60, 60_000);
 
 /** Each prepare makes a fee wallet and a database row, so cap it per IP. */
 const prepares = new Map<string, number[]>();
@@ -265,8 +282,6 @@ route('POST', /^\/api\/launches\/prepare$/, async ({ req, body }) => {
   const initialBuy = String(b.initialBuy ?? '0');
   if (!/^\d{1,18}$/.test(initialBuy)) throw new HttpError(400, 'Initial buy must be a whole number of base units');
 
-  if (pair === 'wbtc' && initialBuy !== '0') throw new HttpError(400, 'A WBTC launch has no room for a first buy in the same transaction. Launch first, then buy on pump.fun.');
-
   let prepared;
   try {
     prepared = await prepareLaunch({ mint, user, name, symbol, pair, initialBuy });
@@ -287,8 +302,63 @@ route('POST', /^\/api\/launches\/prepare$/, async ({ req, body }) => {
     id, mint, name, symbol, launcher: user, quoteMint: prepared.quoteMint, creatorFeeBps: prepared.creatorFeeBps, feeSetBy: prepared.feeSetBy,
     feeWallet: prepared.feeWallet, feeWalletSealedTo: pub.vaultKem.fingerprint, feeWalletSealedHash: prepared.feeWalletSealedHash,
   });
-  return { id, transaction: prepared.transaction, feeWallet: prepared.feeWallet, uri: prepared.uri };
+  return { id, transaction: prepared.transaction, version: prepared.version, feeWallet: prepared.feeWallet, uri: prepared.uri };
 }, false, Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 16 * 1024);
+
+// ------------------------------------------------------------------ first buy on a WBTC pair, paid in SOL
+// The launcher swaps SOL to WBTC through Jupiter in their own wallet, then the launch transaction
+// spends that WBTC. These routes only build and look things up; nothing here signs or sends.
+
+const swapFailure = (e: any) => (e instanceof SwapError ? new HttpError(e.status, e.message) : new HttpError(503, 'The swap could not be prepared. Try again in a moment.'));
+const lamportsOf = (v: unknown) => {
+  const s = String(v ?? '');
+  if (!/^\d{1,15}$/.test(s) || BigInt(s) < MIN_SWAP_LAMPORTS) throw new HttpError(400, 'The smallest first buy paid in SOL is 0.001 SOL.');
+  return BigInt(s);
+};
+
+/** What an amount of SOL buys in WBTC right now, through Jupiter. */
+route('GET', /^\/api\/swap\/quote$/, async ({ req, url }) => {
+  if (!allowQuote(clientIp(req))) throw new HttpError(429, 'Too many quotes. Wait a moment.');
+  try {
+    return await swapQuote(lamportsOf(url.searchParams.get('lamports')));
+  } catch (e) {
+    throw e instanceof HttpError ? e : swapFailure(e);
+  }
+});
+
+/** The unsigned SOL -> WBTC swap for the launcher's wallet to sign. */
+route('POST', /^\/api\/swap\/prepare$/, async ({ req, body }) => {
+  if (!allowSwap(clientIp(req))) throw new HttpError(429, 'Too many swaps from this IP. Try again in a few minutes.');
+  const b = json(body);
+  const user = String(b.user ?? '');
+  if (!SOLANA_ADDRESS.test(user)) throw new HttpError(400, 'Wallet must be a Solana address');
+  try {
+    return await prepareSwap(user, lamportsOf(b.lamports));
+  } catch (e) {
+    throw e instanceof HttpError ? e : swapFailure(e);
+  }
+});
+
+/** Whether a sent transaction has confirmed. */
+route('GET', /^\/api\/tx\/([1-9A-HJ-NP-Za-km-z]{64,90})$/, async ({ req, params }) => {
+  if (!allowLookup(clientIp(req))) throw new HttpError(429, 'Too many requests. Wait a moment.');
+  try {
+    return await transactionStatus(params[0]);
+  } catch {
+    throw new HttpError(503, 'The network could not be read. Try again.');
+  }
+});
+
+/** A wallet's SOL and WBTC, so the form can say what a first buy can be paid with. */
+route('GET', /^\/api\/balances\/([1-9A-HJ-NP-Za-km-z]{32,44})$/, async ({ req, params }) => {
+  if (!allowLookup(clientIp(req))) throw new HttpError(429, 'Too many requests. Wait a moment.');
+  try {
+    const { quote } = await pumpState();
+    return await balances(params[0], quote.quoteTokenProgram);
+  } catch {
+    throw new HttpError(503, 'The network could not be read. Try again.');
+  }
+});
 
 /** A coin picture, served from the database. The address contains the hash of the bytes, so it never changes. */
 route('GET', /^\/api\/images\/([0-9a-f]{32})\.(png|jpg)$/, ({ params }) => {

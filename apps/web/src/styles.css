@@ -491,3 +491,11 @@ input[aria-invalid='true'] { border-color: rgba(230, 156, 156, 0.5); }
 .ticket-bits b { font-weight: 500; font-size: 22px; color: var(--accent); letter-spacing: -0.03em; }
 .ticket .meter { margin-top: 10px; }
 .ticket-note { margin-top: 10px; font-size: 12.5px; line-height: 1.5; }
+
+/* First buy: pay-with switch and the swap estimate */
+.seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--surface-2); margin-bottom: 14px; }
+.seg button { border: 0; background: transparent; color: var(--text-2); font: 500 13px var(--sans); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
+.seg button.on { background: var(--surface-3); color: var(--text); }
+.seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.swap-quote { margin-top: 8px; font-size: 13.5px; color: var(--text-2); }
+.swap-quote b { color: var(--accent); font-weight: 500; }
