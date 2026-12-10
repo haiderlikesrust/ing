@@ -68,15 +68,7 @@ export function Home() {
       </section>
 
       <section>
-        <div className="grid g2 split">
-          <div className="panel">
-            <h3 className="strong">Why mining instead of buying</h3>
-            <p style={{ margin: 0 }}>
-              Sniping bots win buying races. Mining pays for hashing, so a bot only earns what its hardware earns.
-              The only coins anyone gets without buying are the ones the fee bought back and the network mined out.
-            </p>
-            <div className="chips"><span className="chip">no presale</span><span className="chip">no dev allocation</span><span className="chip">no signature to mine</span></div>
-          </div>
+        <div className="grid">
           <div className="panel">
             <h3 className="strong">Post-quantum, honestly</h3>
             <p style={{ margin: 0 }}>
