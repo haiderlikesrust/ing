@@ -151,6 +151,8 @@ route('GET', /^\/api\/meta$/, () => ({
   brand: 'Ingot',
   quote: { mint: config.quoteMint, symbol: config.quoteSymbol },
   creatorFeeBps: config.creatorFeeBps,
+  // launchId is set once the platform coin has been launched here, so the site can link to its page.
+  platformToken: config.platformToken && { ...config.platformToken, launchId: (q.launchByMint.get(config.platformToken.mint) as any)?.id ?? null },
   demo: config.demo,
   pq: {
     challenge: pub.challenge,

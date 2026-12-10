@@ -14,6 +14,7 @@ export interface Meta {
   brand: string;
   quote: { mint: string; symbol: string };
   creatorFeeBps: number;
+  platformToken: { mint: string; symbol: string; launchId: string | null } | null;
   demo: boolean;
   pq: { challenge: PqKey; ledger: PqKey; guardian: PqKey; vaultKem: { alg: string; fingerprint: string } };
 }

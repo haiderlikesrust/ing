@@ -100,6 +100,11 @@ pump.fun's quote control and the maximum configurable creator fee was exactly 10
 `EPOCH_SECONDS` (3600), `EMISSION_BPS` (200 = 2% of the free vault balance per epoch), `MAX_RELEASE_BPS` (500,
 guardian cap), `VAULT_ROTATE_HOURS` (24), `MIN_BUYBACK_QUOTE`, `BUYBACK_SLIPPAGE`. See `.env.example`.
 
+`PLATFORM_TOKEN_MINT` is the platform coin's mint address. When it is set, the site shows the coin in the
+navigation bar and above the footer, with a copy button and links to pump.fun and Solscan; if the coin was
+launched here, it also links to its mining page. `PLATFORM_TOKEN_SYMBOL` is its ticker (default `INGOT`).
+Leave the address empty and the site shows no platform token.
+
 ## Before mainnet
 
 - Get the keeper reviewed by someone who didn't write it, then run it in dry-run mode against real launches.

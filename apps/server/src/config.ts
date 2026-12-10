@@ -5,6 +5,18 @@ import { b64, type SigningKey } from '../../../packages/pq/src/index.ts';
 const root = resolve(import.meta.dirname, '../../..');
 const env = (k: string, d?: string) => process.env[k] ?? d;
 
+/** The platform's own coin, shown across the site. Unset means the site shows no platform token. */
+function platformToken(): { mint: string; symbol: string } | null {
+  const mint = env('PLATFORM_TOKEN_MINT', '')!.trim();
+  if (!mint) return null;
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+    console.warn('[config] PLATFORM_TOKEN_MINT is not a Solana address; no platform token will be shown');
+    return null;
+  }
+  const symbol = env('PLATFORM_TOKEN_SYMBOL', 'INGOT')!.trim().replace(/^\$/, '').slice(0, 12) || 'INGOT';
+  return { mint, symbol };
+}
+
 export const config = {
   root,
   port: Number(env('PORT', '8787')),
@@ -18,6 +30,7 @@ export const config = {
   /** Wrapped BTC (Portal) on Solana — the quote asset every launch is paired against. */
   quoteMint: env('QUOTE_MINT', '3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh')!,
   quoteSymbol: 'WBTC',
+  platformToken: platformToken(),
   /** 1% creator fee on every trade, routed to buybacks. */
   creatorFeeBps: Number(env('CREATOR_FEE_BPS', '100')),
   epochSeconds: Number(env('EPOCH_SECONDS', '3600')),

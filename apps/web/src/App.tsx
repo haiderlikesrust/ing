@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, usePath } from './router.tsx';
 import { getMeta, type Meta } from './api.ts';
 import { BRAND, Logo } from './components/Logo.tsx';
+import { TokenChip, TokenFooter } from './components/PlatformToken.tsx';
 import { Home } from './pages/Home.tsx';
 import { LaunchPage } from './pages/LaunchPage.tsx';
 import { Create } from './pages/Create.tsx';
@@ -51,6 +52,7 @@ export function App() {
           <nav className="nav-links" aria-label="Main">{links}</nav>
           <div className="nav-right">
             {meta?.demo && <span className="pill demo">Demo</span>}
+            {meta?.platformToken && <TokenChip token={meta.platformToken} />}
             <Link to="/launch" className="btn primary sm">Launch a coin</Link>
             <button className="menu-btn" aria-label="Menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
               <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
@@ -62,10 +64,12 @@ export function App() {
         <nav className={'nav-sheet' + (menu ? ' open' : '')} aria-label="Menu">
           {links}
           <Link to="/launch">Launch a coin</Link>
+          {meta?.platformToken && <TokenChip token={meta.platformToken} />}
         </nav>
       </header>
       <main key={path}>{page}</main>
       <footer>
+        {meta?.platformToken && <TokenFooter token={meta.platformToken} />}
         <div className="wrap">
           <div>
             <div className="foot-brand">
